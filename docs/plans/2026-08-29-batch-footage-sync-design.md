@@ -1,7 +1,7 @@
 # Batch footage sync — design
 
 **Date:** 2026-08-29
-**Status:** approved, not yet implemented
+**Status:** implemented (feature/batch-footage-sync)
 
 ## Goal
 
@@ -107,11 +107,14 @@ planning.
 Printed before rendering (and as the entire output of `--dry-run`):
 
 ```
-activity: 2026-04-21T05:13:02Z → 07:44:55Z (2h31m53s)
-clip                           utc start   from      to        in-clip offset  status
-DJI_20260421141409_0004_D.MP4  05:14:11Z   00:01:09  00:15:47  00:00:00        render
-DJI_20260828064723_0123_D.MP4  21:47:24Z   —         —         —               skip: outside activity
+activity: 2026-04-21T05:13:02Z -> 2026-04-21T07:44:55Z (02:31:53)
+clip                           utc start             from          to            in-clip offset  status
+DJI_20260421141409_0004_D.MP4  2026-04-21T05:14:11Z  00:01:09      00:15:47      00:00:00        render
+DJI_20260828064723_0123_D.MP4  2026-08-27T21:47:24Z  -             -             -               skip: outside activity
 ```
+
+A clip whose probe failed shows `-` in the utc start column and
+`error: <message>` as its status.
 
 The same rows, plus final `status: rendered | skipped | failed` and any error
 message, are written to `<output-dir>/batch-manifest.json` after the loop.
@@ -121,7 +124,10 @@ message, are written to `<output-dir>/batch-manifest.json` after the loop.
 Sequential over planned clips (rayon already saturates cores within one
 render). Per clip: print `[i/n] <clip> → <output>`, call `run::render`,
 record the outcome. With `--progress-json`, emit the existing per-frame
-events plus `{"event":"clip","index":i,"total":n,"clip":"…"}`.
+events (including each render's `{"type":"done"}`) plus a
+`{"type":"clip","index":i,"total":n,"clip":"…"}` line before each clip, and a
+final `{"type":"batch_done","rendered":N,"skipped":N,"failed":N,"manifest":"…"}`
+line after the manifest is written.
 
 `run::load_and_validate` is split so `load_activity(path)` can be called once
 for planning; the per-clip render still goes through the existing path.

@@ -15,6 +15,7 @@ Render ride telemetry — speed, HR, power, cadence, distance, elevation, course
 ## Prerequisites
 
 - **`ffmpeg`** on your `PATH`. Any recent build works; needs `prores_ks` if you want transparent output (ships in any full ffmpeg build). The GUI has a banner + "Set path…" picker if it can't find ffmpeg automatically.
+- **`ffprobe`** on your `PATH` (ships with ffmpeg) for the `batch` subcommand, which reads each clip's `creation_time`.
 - **NVIDIA GPU + recent drivers** for the `h264_nvenc` / `hevc_nvenc` codecs (optional).
 - **Rust stable** to build from source (see below).
 
@@ -42,6 +43,8 @@ Build the CLI:
 ```sh
 cargo build --release
 ```
+
+Two subcommands: `render` produces one overlay for a time range of the activity; `batch` produces one overlay per footage clip, aligned automatically (see [below](#matching-overlays-to-footage-batch)).
 
 Render:
 
@@ -84,6 +87,24 @@ For the chromakey codecs the overlay renders on a solid fill color (default mage
 | `--dry-run` | Parse and validate, don't render. |
 
 Full help: `cycling-overlay render --help`.
+
+### Matching overlays to footage (`batch`)
+
+If your ride is longer than your footage, let the tool align overlays to each clip instead of computing `--from/--to` by hand. `batch` reads every clip's UTC `creation_time` with `ffprobe`, maps it onto the activity, and renders one overlay per clip whose first frame is the clip's first frame:
+
+```sh
+./target/release/cycling-overlay batch     --input ride.gpx --layout examples/layout-cycling.json     --clips /path/to/footage --output-dir /path/to/overlays     --codec hevc_nvenc --dry-run        # drop --dry-run to render
+```
+
+- `--clips` takes a directory (scanned non-recursively for `.mp4`/`.mov`) and/or individual clip files.
+- Outputs are named `<clip stem>_overlay.<ext>` (`--suffix` to change); `--output-dir` defaults to each clip's own directory.
+- `--clock-offset <secs>` corrects camera clock drift (negative if the camera runs fast). Check one clip in your editor, set the offset once, re-run.
+- Clips outside the activity are skipped. Clips that start before it are rendered from activity start, and the **in-clip offset** column tells you where to place the overlay on the clip. `batch-manifest.json` in the output dir records every clip's mapping and outcome.
+- A clip with no `creation_time` tag is reported as failed (non-zero exit) but the rest of the batch still renders.
+- `--codec`, `--crf`, `--qscale`, `--chromakey`, `--fps`, `--size` and `--progress-json` work as for `render`; with `--progress-json`, each clip is announced with a `{"type":"clip",...}` line and the batch ends with a `{"type":"batch_done",...}` summary.
+- Verified with the DJI Osmo Action 4, whose `creation_time` is true UTC. Cameras that write local time need `--clock-offset` set to the timezone offset in seconds (e.g. `-32400` for JST).
+
+Full help: `cycling-overlay batch --help`.
 
 ## Layouts
 
