@@ -1,6 +1,7 @@
 mod args;
 mod ffmpeg;
 mod pipeline;
+mod probe;
 mod run;
 
 use args::{Args, Command};
