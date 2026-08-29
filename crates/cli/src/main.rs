@@ -1,4 +1,5 @@
 mod args;
+mod batch;
 mod ffmpeg;
 mod pipeline;
 mod probe;
