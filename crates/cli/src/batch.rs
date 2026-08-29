@@ -1,9 +1,11 @@
 //! `batch` subcommand: one overlay per clip, aligned by UTC creation time.
 #![allow(dead_code)] // TODO(batch): remove when `run` lands
 
+use crate::args::Codec;
 use crate::probe::ClipInfo;
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Why a clip will not be rendered.
@@ -86,6 +88,53 @@ pub fn plan_clip(
         clip_duration: Some(info.duration),
         action,
     }
+}
+
+/// `<out_dir>/<clip stem><suffix>.<ext>` where ext follows the codec.
+pub fn output_path(out_dir: &Path, clip: &Path, suffix: &str, codec: Codec) -> PathBuf {
+    let stem = clip
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "clip".to_string());
+    let ext = if codec.needs_chromakey() {
+        "mp4"
+    } else {
+        "mov"
+    };
+    out_dir.join(format!("{}{}.{}", stem, suffix, ext))
+}
+
+/// Expand `--clips` inputs: each path is either a directory (scanned
+/// non-recursively for .mp4/.mov, case-insensitive, sorted by name) or an
+/// explicit clip file.
+pub fn discover_clips(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for p in inputs {
+        if p.is_dir() {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(p)
+                .with_context(|| format!("reading clip directory {:?}", p))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|f| f.is_file() && is_video_ext(f))
+                .collect();
+            found.sort();
+            out.extend(found);
+        } else if p.is_file() {
+            out.push(p.clone());
+        } else {
+            return Err(anyhow!("clip path does not exist: {:?}", p));
+        }
+    }
+    Ok(out)
+}
+
+fn is_video_ext(p: &Path) -> bool {
+    matches!(
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp4") | Some("mov")
+    )
 }
 
 #[cfg(test)]
@@ -198,5 +247,64 @@ mod tests {
         );
         assert_eq!(p.clip_start, None);
         assert_eq!(p.clip, PathBuf::from("c.mp4"));
+    }
+
+    #[test]
+    fn spans_whole_activity() {
+        // Starts 60 s before, ends 60 s after: both clamps at once.
+        let p = plan(info(-60, 3720), 0.0);
+        assert_eq!(
+            p.action,
+            Action::Render {
+                from: Duration::ZERO,
+                to: HOUR,
+                in_clip_offset: Duration::from_secs(60),
+            }
+        );
+    }
+
+    #[test]
+    fn output_name_uses_stem_suffix_and_codec_ext() {
+        use crate::args::Codec;
+        let out_dir = PathBuf::from("out");
+        let clip = PathBuf::from("footage/DJI_0004_D.MP4");
+        assert_eq!(
+            output_path(&out_dir, &clip, "_overlay", Codec::Prores4444),
+            PathBuf::from("out/DJI_0004_D_overlay.mov")
+        );
+        assert_eq!(
+            output_path(&out_dir, &clip, "_ov", Codec::H264Nvenc),
+            PathBuf::from("out/DJI_0004_D_ov.mp4")
+        );
+    }
+
+    #[test]
+    fn discover_clips_from_directory_filters_and_sorts() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for name in ["b.MP4", "a.mp4", "c.mov", "notes.txt", "d.MOV"] {
+            std::fs::write(tmp.path().join(name), b"").unwrap();
+        }
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::fs::write(tmp.path().join("sub/e.mp4"), b"").unwrap();
+
+        let clips = discover_clips(&[tmp.path().to_path_buf()]).unwrap();
+        let names: Vec<String> = clips
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.mp4", "b.MP4", "c.mov", "d.MOV"]);
+    }
+
+    #[test]
+    fn discover_clips_accepts_explicit_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let f = tmp.path().join("x.mp4");
+        std::fs::write(&f, b"").unwrap();
+        assert_eq!(discover_clips(std::slice::from_ref(&f)).unwrap(), vec![f]);
+    }
+
+    #[test]
+    fn discover_clips_rejects_missing_path() {
+        assert!(discover_clips(&[PathBuf::from("does/not/exist.mp4")]).is_err());
     }
 }
