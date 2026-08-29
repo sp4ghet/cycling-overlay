@@ -1,8 +1,8 @@
 //! `batch` subcommand: one overlay per clip, aligned by UTC creation time.
-#![allow(dead_code)] // TODO(batch): remove when `run` lands
 
-use crate::args::Codec;
-use crate::probe::ClipInfo;
+use crate::args::{BatchArgs, Codec, RenderArgs};
+use crate::probe::{probe_clip, ClipInfo};
+use crate::run::{load_activity, render};
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
@@ -132,6 +132,270 @@ pub fn discover_clips(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(out)
+}
+
+/// Per-clip result after the render loop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Rendered(PathBuf),
+    Skipped(String),
+    Failed(String),
+}
+
+/// `HH:MM:SS`, with `.mmm` appended only when there is a fractional part.
+pub fn hms(d: Duration) -> String {
+    let total_ms = d.as_millis();
+    let ms = total_ms % 1000;
+    let s = total_ms / 1000;
+    let base = format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60);
+    if ms == 0 {
+        base
+    } else {
+        format!("{}.{:03}", base, ms)
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn status_text(a: &Action) -> String {
+    match a {
+        Action::Render { .. } => "render".into(),
+        Action::Skip(Skip::OutsideActivity) => "skip: outside activity".into(),
+        Action::Skip(Skip::ProbeFailed(e)) => format!("error: {}", e),
+    }
+}
+
+/// Human-readable plan, printed before rendering and by --dry-run.
+pub fn format_plan_table(
+    activity_start: DateTime<Utc>,
+    activity_duration: Duration,
+    plan: &[PlannedClip],
+) -> String {
+    let fmt = "%Y-%m-%dT%H:%M:%SZ";
+    let end = activity_start + chrono::Duration::milliseconds(activity_duration.as_millis() as i64);
+    let mut s = format!(
+        "activity: {} -> {} ({})\n",
+        activity_start.format(fmt),
+        end.format(fmt),
+        hms(activity_duration)
+    );
+    let name_w = plan
+        .iter()
+        .map(|p| file_name(&p.clip).len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    s += &format!(
+        "{:<name_w$}  {:<9}  {:<12}  {:<12}  {:<14}  status\n",
+        "clip", "utc start", "from", "to", "in-clip offset"
+    );
+    for p in plan {
+        let start = p
+            .clip_start
+            .map(|t| t.format("%H:%M:%SZ").to_string())
+            .unwrap_or_else(|| "-".into());
+        let (from, to, off) = match &p.action {
+            Action::Render {
+                from,
+                to,
+                in_clip_offset,
+            } => (hms(*from), hms(*to), hms(*in_clip_offset)),
+            _ => ("-".into(), "-".into(), "-".into()),
+        };
+        s += &format!(
+            "{:<name_w$}  {:<9}  {:<12}  {:<12}  {:<14}  {}\n",
+            file_name(&p.clip),
+            start,
+            from,
+            to,
+            off,
+            status_text(&p.action)
+        );
+    }
+    s
+}
+
+/// JSON manifest written next to the outputs after the loop.
+pub fn manifest_json(
+    activity_start: DateTime<Utc>,
+    activity_duration: Duration,
+    clock_offset_s: f64,
+    plan: &[PlannedClip],
+    outcomes: &[Outcome],
+) -> String {
+    use serde_json::{json, Value};
+    let clips: Vec<Value> = plan
+        .iter()
+        .zip(outcomes)
+        .map(|(p, o)| {
+            let mut v = json!({
+                "clip": p.clip.to_string_lossy(),
+                "clip_start_utc": p.clip_start.map(|t| t.to_rfc3339()),
+                "clip_duration_s": p.clip_duration.map(|d| d.as_secs_f64()),
+            });
+            if let Action::Render {
+                from,
+                to,
+                in_clip_offset,
+            } = &p.action
+            {
+                v["from_s"] = json!(from.as_secs_f64());
+                v["to_s"] = json!(to.as_secs_f64());
+                v["in_clip_offset_s"] = json!(in_clip_offset.as_secs_f64());
+            }
+            match o {
+                Outcome::Rendered(out) => {
+                    v["status"] = json!("rendered");
+                    v["output"] = json!(out.to_string_lossy());
+                }
+                Outcome::Skipped(why) => {
+                    v["status"] = json!("skipped");
+                    v["reason"] = json!(why);
+                }
+                Outcome::Failed(err) => {
+                    v["status"] = json!("failed");
+                    v["error"] = json!(err);
+                }
+            }
+            v
+        })
+        .collect();
+    let doc = json!({
+        "activity_start_utc": activity_start.to_rfc3339(),
+        "activity_duration_s": activity_duration.as_secs_f64(),
+        "clock_offset_s": clock_offset_s,
+        "clips": clips,
+    });
+    serde_json::to_string_pretty(&doc).expect("manifest serializes")
+}
+
+/// Entry point for `cycling-overlay batch`.
+pub fn run(args: &BatchArgs) -> Result<()> {
+    let activity = load_activity(&args.common.input)?;
+    let start = activity.start_time;
+    let dur = activity.duration();
+    drop(activity); // render() reloads per clip; keep memory flat.
+
+    let clips = discover_clips(&args.clips)?;
+    if clips.is_empty() {
+        return Err(anyhow!("no .mp4/.mov clips found in {:?}", args.clips));
+    }
+
+    let plan: Vec<PlannedClip> = clips
+        .into_iter()
+        .map(|c| {
+            let probed = probe_clip(&c).map_err(|e| format!("{:#}", e));
+            plan_clip(c, probed, start, dur, args.clock_offset)
+        })
+        .collect();
+
+    print!("{}", format_plan_table(start, dur, &plan));
+    if args.common.dry_run {
+        return Ok(());
+    }
+
+    let total = plan
+        .iter()
+        .filter(|p| matches!(p.action, Action::Render { .. }))
+        .count();
+    let mut outcomes = Vec::with_capacity(plan.len());
+    let mut done = 0usize;
+    for p in &plan {
+        let (from, to) = match &p.action {
+            Action::Render { from, to, .. } => (*from, *to),
+            Action::Skip(Skip::OutsideActivity) => {
+                outcomes.push(Outcome::Skipped("outside activity".into()));
+                continue;
+            }
+            Action::Skip(Skip::ProbeFailed(e)) => {
+                outcomes.push(Outcome::Failed(e.clone()));
+                continue;
+            }
+        };
+        done += 1;
+        let out_dir = args
+            .output_dir
+            .clone()
+            .or_else(|| p.clip.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        std::fs::create_dir_all(&out_dir)
+            .with_context(|| format!("creating output dir {:?}", out_dir))?;
+        let output = output_path(&out_dir, &p.clip, &args.suffix, args.common.codec);
+
+        if args.common.progress_json {
+            eprintln!(
+                r#"{{"type":"clip","index":{},"total":{},"clip":{}}}"#,
+                done,
+                total,
+                serde_json::to_string(&file_name(&p.clip)).unwrap()
+            );
+        } else {
+            eprintln!(
+                "[{}/{}] {} -> {}",
+                done,
+                total,
+                file_name(&p.clip),
+                output.display()
+            );
+        }
+
+        let rargs = RenderArgs {
+            common: args.common.clone(),
+            output: output.clone(),
+            from: Some(from),
+            to: Some(to),
+        };
+        match render(&rargs) {
+            Ok(()) => outcomes.push(Outcome::Rendered(output)),
+            Err(e) => {
+                eprintln!("error: {:#}", e);
+                outcomes.push(Outcome::Failed(format!("{:#}", e)));
+            }
+        }
+    }
+
+    // Manifest goes to --output-dir, or next to the first clip.
+    let manifest_dir = args
+        .output_dir
+        .clone()
+        .or_else(|| {
+            plan.first()
+                .and_then(|p| p.clip.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&manifest_dir)
+        .with_context(|| format!("creating output dir {:?}", manifest_dir))?;
+    let manifest_path = manifest_dir.join("batch-manifest.json");
+    std::fs::write(
+        &manifest_path,
+        manifest_json(start, dur, args.clock_offset, &plan, &outcomes),
+    )
+    .with_context(|| format!("writing {:?}", manifest_path))?;
+
+    let failed = outcomes
+        .iter()
+        .filter(|o| matches!(o, Outcome::Failed(_)))
+        .count();
+    let rendered = outcomes
+        .iter()
+        .filter(|o| matches!(o, Outcome::Rendered(_)))
+        .count();
+    eprintln!(
+        "batch: {} rendered, {} skipped, {} failed; manifest at {}",
+        rendered,
+        outcomes.len() - rendered - failed,
+        failed,
+        manifest_path.display()
+    );
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(anyhow!("{} clip(s) failed; see manifest", failed))
+    }
 }
 
 fn is_video_ext(p: &Path) -> bool {
@@ -313,6 +577,72 @@ mod tests {
     #[test]
     fn discover_clips_rejects_missing_path() {
         assert!(discover_clips(&[PathBuf::from("does/not/exist.mp4")]).is_err());
+    }
+
+    fn sample_plan() -> Vec<PlannedClip> {
+        vec![
+            plan_clip(
+                PathBuf::from("f/DJI_0004_D.MP4"),
+                info(69, 878),
+                t0(),
+                HOUR,
+                0.0,
+            ),
+            plan_clip(
+                PathBuf::from("f/DJI_0123_D.MP4"),
+                info(-9000, 384),
+                t0(),
+                HOUR,
+                0.0,
+            ),
+            plan_clip(
+                PathBuf::from("f/bad.mp4"),
+                Err("boom".into()),
+                t0(),
+                HOUR,
+                0.0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn table_lists_every_clip_with_status() {
+        let s = format_plan_table(t0(), HOUR, &sample_plan());
+        assert!(s.contains("2026-04-21T05:00:00Z"), "{s}");
+        assert!(s.contains("DJI_0004_D.MP4"), "{s}");
+        assert!(s.contains("00:01:09"), "{s}"); // from
+        assert!(s.contains("00:15:47"), "{s}"); // to
+        assert!(s.contains("render"), "{s}");
+        assert!(s.contains("skip: outside activity"), "{s}");
+        assert!(s.contains("error: boom"), "{s}");
+    }
+
+    #[test]
+    fn manifest_json_round_trips_status() {
+        let plan = sample_plan();
+        let outcomes = vec![
+            Outcome::Rendered(PathBuf::from("o/DJI_0004_D_overlay.mov")),
+            Outcome::Skipped("outside activity".into()),
+            Outcome::Failed("boom".into()),
+        ];
+        let json = manifest_json(t0(), HOUR, 0.0, &plan, &outcomes);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["clock_offset_s"], 0.0);
+        assert_eq!(v["clips"].as_array().unwrap().len(), 3);
+        assert_eq!(v["clips"][0]["status"], "rendered");
+        assert_eq!(v["clips"][0]["from_s"], 69.0);
+        assert_eq!(v["clips"][0]["to_s"], 947.0);
+        assert_eq!(v["clips"][0]["in_clip_offset_s"], 0.0);
+        assert_eq!(v["clips"][0]["output"], "o/DJI_0004_D_overlay.mov");
+        assert_eq!(v["clips"][1]["status"], "skipped");
+        assert_eq!(v["clips"][2]["status"], "failed");
+        assert_eq!(v["clips"][2]["error"], "boom");
+    }
+
+    #[test]
+    fn hms_formats_whole_and_fractional_seconds() {
+        assert_eq!(hms(Duration::from_secs(69)), "00:01:09");
+        assert_eq!(hms(Duration::from_secs_f64(3723.5)), "01:02:03.500");
     }
 
     #[test]

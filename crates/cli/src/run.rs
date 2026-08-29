@@ -72,22 +72,16 @@ pub struct Loaded {
     pub warnings: Vec<layout::Warning>,
 }
 
-/// Load the activity + layout, apply CLI overrides, validate the layout, and
-/// compute the time range. Shared between `--dry-run` and the real render path.
-pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
-    // 1. Load activity by extension.
-    let input_ext = args
-        .common
-        .input
+/// Load a GPX or FIT file by extension and compute derived metrics.
+pub fn load_activity(path: &std::path::Path) -> Result<Activity> {
+    let input_ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .ok_or_else(|| anyhow!("input file has no extension: {:?}", args.common.input))?
+        .ok_or_else(|| anyhow!("input file has no extension: {:?}", path))?
         .to_ascii_lowercase();
     let mut activity = match input_ext.as_str() {
-        "gpx" => load_gpx(&args.common.input)
-            .with_context(|| format!("loading GPX {:?}", args.common.input))?,
-        "fit" => load_fit(&args.common.input)
-            .with_context(|| format!("loading FIT {:?}", args.common.input))?,
+        "gpx" => load_gpx(path).with_context(|| format!("loading GPX {:?}", path))?,
+        "fit" => load_fit(path).with_context(|| format!("loading FIT {:?}", path))?,
         other => {
             return Err(anyhow!(
                 "unsupported input extension '{}'; use .gpx or .fit",
@@ -95,9 +89,15 @@ pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
             ))
         }
     };
-
-    // 2. Prepare derived metrics (distance, speed, gradient, elev-gain, etc.).
     activity.prepare();
+    Ok(activity)
+}
+
+/// Load the activity + layout, apply CLI overrides, validate the layout, and
+/// compute the time range. Shared between `--dry-run` and the real render path.
+pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
+    // 1–2. Load activity by extension and prepare derived metrics.
+    let activity = load_activity(&args.common.input)?;
 
     // 3. Load and parse layout.
     let layout_text = fs::read_to_string(&args.common.layout)

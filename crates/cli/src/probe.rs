@@ -1,5 +1,4 @@
 //! ffprobe wrapper: read clip duration + UTC creation time.
-#![allow(dead_code)] // TODO(batch): remove when batch.rs lands
 
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
@@ -43,9 +42,8 @@ pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo> {
     let secs: f64 = dur_str
         .parse()
         .map_err(|_| anyhow!("ffprobe duration is not a number: '{}'", dur_str))?;
-    if !(secs.is_finite() && secs >= 0.0) {
-        return Err(anyhow!("ffprobe duration out of range: {}", secs));
-    }
+    let duration = Duration::try_from_secs_f64(secs)
+        .map_err(|e| anyhow!("ffprobe duration out of range '{}': {}", dur_str, e))?;
     let ct_str = out.format.tags.creation_time.ok_or_else(|| {
         anyhow!("clip has no creation_time tag; cannot place it on the activity timeline")
     })?;
@@ -53,7 +51,7 @@ pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo> {
         .map_err(|e| anyhow!("unparseable creation_time '{}': {}", ct_str, e))?
         .with_timezone(&Utc);
     Ok(ClipInfo {
-        duration: Duration::from_secs_f64(secs),
+        duration,
         creation_time,
     })
 }
@@ -135,6 +133,28 @@ mod tests {
     fn bad_duration_is_an_error() {
         let json =
             r#"{"format":{"duration":"N/A","tags":{"creation_time":"2026-04-21T05:14:11Z"}}}"#;
-        assert!(parse_ffprobe_json(json).is_err());
+        let err = parse_ffprobe_json(json).unwrap_err().to_string();
+        assert!(err.contains("duration"), "got: {err}");
+    }
+
+    #[test]
+    fn creation_time_with_offset_is_normalised_to_utc() {
+        let json = r#"{"format":{"duration":"10.0","tags":{"creation_time":"2026-04-21T14:14:11+09:00"}}}"#;
+        let info = parse_ffprobe_json(json).unwrap();
+        assert_eq!(
+            info.creation_time,
+            Utc.with_ymd_and_hms(2026, 4, 21, 5, 14, 11).unwrap()
+        );
+    }
+
+    #[test]
+    fn creation_time_without_fraction_parses() {
+        let json =
+            r#"{"format":{"duration":"10.0","tags":{"creation_time":"2026-04-21T05:14:11Z"}}}"#;
+        let info = parse_ffprobe_json(json).unwrap();
+        assert_eq!(
+            info.creation_time,
+            Utc.with_ymd_and_hms(2026, 4, 21, 5, 14, 11).unwrap()
+        );
     }
 }

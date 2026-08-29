@@ -44,6 +44,9 @@ pub struct Args {
 pub enum Command {
     /// Render an overlay video for the given time range.
     Render(RenderArgs),
+    /// Render one overlay per video clip, aligned by each clip's UTC
+    /// creation_time (read with ffprobe).
+    Batch(BatchArgs),
 }
 
 /// Flags shared by `render` and `batch`: everything about *how* to render,
@@ -115,6 +118,41 @@ pub struct RenderArgs {
     /// End time offset from activity start. Defaults to activity end.
     #[arg(long, value_parser = parse_time_spec_cli)]
     pub to: Option<Duration>,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct BatchArgs {
+    #[command(flatten)]
+    pub common: CommonRenderOpts,
+
+    /// Clip directory (scanned non-recursively for .mp4/.mov) and/or
+    /// explicit clip files. Repeatable.
+    #[arg(long, required = true, num_args = 1..)]
+    pub clips: Vec<PathBuf>,
+
+    /// Where to write overlays. Defaults to the directory of each clip.
+    #[arg(long)]
+    pub output_dir: Option<PathBuf>,
+
+    /// Seconds added to every clip's creation_time to correct camera clock
+    /// drift. Negative if the camera runs fast. Default 0.
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, value_parser = parse_clock_offset)]
+    pub clock_offset: f64,
+
+    /// Appended to the clip's file stem to form the overlay name.
+    #[arg(long, default_value = "_overlay")]
+    pub suffix: String,
+}
+
+/// Clock offsets beyond ±1 year are certainly a typo; also keeps the later
+/// chrono arithmetic far from overflow.
+pub fn parse_clock_offset(s: &str) -> Result<f64, String> {
+    const MAX: f64 = 366.0 * 86_400.0;
+    let v: f64 = s.parse().map_err(|e| format!("invalid seconds: {}", e))?;
+    if !v.is_finite() || v.abs() > MAX {
+        return Err(format!("clock offset out of range (±{} s): {}", MAX, s));
+    }
+    Ok(v)
 }
 
 /// Parse time specs like:
@@ -250,5 +288,16 @@ mod tests {
         assert!(parse_size("1920").is_err());
         assert!(parse_size("1920x0").is_err());
         assert!(parse_size("x1080").is_err());
+    }
+
+    #[test]
+    fn clock_offset_accepts_negative_fraction() {
+        assert_eq!(parse_clock_offset("-2.5").unwrap(), -2.5);
+    }
+
+    #[test]
+    fn clock_offset_rejects_nan_and_huge() {
+        assert!(parse_clock_offset("nan").is_err());
+        assert!(parse_clock_offset("1e300").is_err());
     }
 }

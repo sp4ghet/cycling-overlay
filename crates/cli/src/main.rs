@@ -25,6 +25,13 @@ fn main() {
                 }
             }
         }
+        Command::Batch(b) => match batch::run(&b) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {:?}", e);
+                classify_error(&e)
+            }
+        },
     };
     std::process::exit(exit_code);
 }
