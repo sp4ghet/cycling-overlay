@@ -269,3 +269,43 @@ fn batch_clip_without_creation_time_fails_but_others_render() {
         "{failed}"
     );
 }
+
+#[test]
+fn batch_dry_run_rejects_invalid_layout() {
+    let ws = workspace_root();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let clip = tmp.path().join("c.mp4");
+    make_clip(&clip, 2.0, "2024-06-01T06:00:05Z");
+
+    // Widget rect starts at x=5000 on a 1920-wide canvas: validation must fail.
+    let layout_json = r##"{
+        "version": 1,
+        "canvas": { "width": 1920, "height": 1080, "fps": 30 },
+        "units": { "speed": "kmh", "distance": "km", "elevation": "m", "temp": "c" },
+        "theme": { "font": "Inter", "fg": "#ffffff", "accent": "#ffcc00", "shadow": null },
+        "widgets": [
+            { "type": "readout", "id": "spd",
+              "metric": "speed",
+              "rect": { "x": 5000, "y": 900, "w": 300, "h": 120 },
+              "label": "SPEED", "decimals": 1, "font_size": 72.0 }
+        ]
+    }"##;
+    let layout_path = tmp.path().join("layout.json");
+    std::fs::write(&layout_path, layout_json).unwrap();
+
+    Command::cargo_bin("cycling-overlay")
+        .unwrap()
+        .args([
+            "batch",
+            "--input",
+            ws.join("examples/short.gpx").to_str().unwrap(),
+            "--layout",
+            layout_path.to_str().unwrap(),
+            "--clips",
+            clip.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("validating layout"));
+}

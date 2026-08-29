@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 use tiny_skia::{Color, Pixmap};
 
-use crate::args::RenderArgs;
+use crate::args::{CommonRenderOpts, RenderArgs};
 use crate::ffmpeg::{EncodeOpts, FfmpegWriter};
 use crate::pipeline::{FrameScheduler, ReorderBuffer};
 
@@ -93,25 +93,26 @@ pub fn load_activity(path: &std::path::Path) -> Result<Activity> {
     Ok(activity)
 }
 
-/// Load the activity + layout, apply CLI overrides, validate the layout, and
-/// compute the time range. Shared between `--dry-run` and the real render path.
-pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
-    // 1–2. Load activity by extension and prepare derived metrics.
-    let activity = load_activity(&args.common.input)?;
-
+/// Read + parse the layout, apply `--size`/`--fps` overrides, and validate it
+/// against `activity`'s available metrics. Returns the layout and any
+/// non-fatal warnings.
+pub fn load_and_validate_layout(
+    common: &CommonRenderOpts,
+    activity: &Activity,
+) -> Result<(Layout, Vec<layout::Warning>)> {
     // 3. Load and parse layout.
-    let layout_text = fs::read_to_string(&args.common.layout)
-        .with_context(|| format!("reading layout {:?}", args.common.layout))?;
+    let layout_text = fs::read_to_string(&common.layout)
+        .with_context(|| format!("reading layout {:?}", common.layout))?;
     let mut layout: Layout = serde_json::from_str(&layout_text)
-        .with_context(|| format!("parsing layout {:?}", args.common.layout))?;
+        .with_context(|| format!("parsing layout {:?}", common.layout))?;
 
     // 4. Apply CLI overrides (size + fps) before validation so that rect
     //    bounds checks use the final canvas dimensions.
-    if let Some((w, h)) = args.common.size {
+    if let Some((w, h)) = common.size {
         layout.canvas.width = w;
         layout.canvas.height = h;
     }
-    if let Some(fps) = args.common.fps {
+    if let Some(fps) = common.fps {
         layout.canvas.fps = fps;
     }
 
@@ -131,6 +132,31 @@ pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
     let warnings = layout
         .validate(&catalog)
         .with_context(|| "validating layout")?;
+
+    Ok((layout, warnings))
+}
+
+/// Print layout warnings to stderr (they never block rendering).
+pub fn print_warnings(warnings: &[layout::Warning]) {
+    for w in warnings {
+        match w {
+            layout::Warning::MetricAbsent { widget_id, metric } => {
+                eprintln!(
+                    "warning: widget '{}' references metric '{}' absent from activity",
+                    widget_id, metric
+                );
+            }
+        }
+    }
+}
+
+/// Load the activity + layout, apply CLI overrides, validate the layout, and
+/// compute the time range. Shared between `--dry-run` and the real render path.
+pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
+    // 1–2. Load activity by extension and prepare derived metrics.
+    let activity = load_activity(&args.common.input)?;
+
+    let (layout, warnings) = load_and_validate_layout(&args.common, &activity)?;
 
     // 7. Compute from/to with defaults and sanity-check.
     let activity_duration = activity.duration();
@@ -193,17 +219,7 @@ pub fn render(args: &RenderArgs) -> Result<()> {
 
     let loaded = load_and_validate(args)?;
 
-    // Print warnings up front (they shouldn't block rendering).
-    for w in &loaded.warnings {
-        match w {
-            layout::Warning::MetricAbsent { widget_id, metric } => {
-                eprintln!(
-                    "warning: widget '{}' references metric '{}' absent from activity",
-                    widget_id, metric
-                );
-            }
-        }
-    }
+    print_warnings(&loaded.warnings);
 
     let total = {
         let sch = FrameScheduler::new(loaded.from, loaded.to, loaded.fps);

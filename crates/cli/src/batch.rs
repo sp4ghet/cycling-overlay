@@ -2,7 +2,7 @@
 
 use crate::args::{BatchArgs, Codec, RenderArgs};
 use crate::probe::{probe_clip, ClipInfo};
-use crate::run::{load_activity, render};
+use crate::run::{load_activity, load_and_validate_layout, print_warnings, render};
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
@@ -41,6 +41,10 @@ pub enum Action {
     Skip(Skip),
 }
 
+/// Overlaps shorter than this are treated as no overlap at all: they would
+/// plan as `Render { from ≈ to }` and then fail with "nothing to render".
+const MIN_OVERLAP_S: f64 = 0.001;
+
 /// Map one probed clip onto the activity timeline.
 ///
 /// `activity_start` / `activity_duration` describe the activity;
@@ -72,11 +76,11 @@ pub fn plan_clip(
     let to_s = from_s + info.duration.as_secs_f64();
     let end_s = activity_duration.as_secs_f64();
 
-    let action = if to_s <= 0.0 || from_s >= end_s {
+    let from = from_s.max(0.0);
+    let to = to_s.min(end_s);
+    let action = if to - from < MIN_OVERLAP_S {
         Action::Skip(Skip::OutsideActivity)
     } else {
-        let from = from_s.max(0.0);
-        let to = to_s.min(end_s);
         Action::Render {
             from: Duration::from_secs_f64(from),
             to: Duration::from_secs_f64(to),
@@ -288,6 +292,10 @@ pub fn run(args: &BatchArgs) -> Result<()> {
     let activity = load_activity(&args.common.input)?;
     let start = activity.start_time;
     let dur = activity.duration();
+    // Validate the layout once up front so a broken layout aborts before any
+    // probing (and is caught by --dry-run) instead of failing every clip.
+    let (_layout, warnings) = load_and_validate_layout(&args.common, &activity)?;
+    print_warnings(&warnings);
     drop(activity); // render() reloads per clip; keep memory flat.
 
     let clips = discover_clips(&args.clips)?;
@@ -516,6 +524,35 @@ mod tests {
         assert_eq!(
             plan(info(-100, 100), 0.0).action,
             Action::Skip(Skip::OutsideActivity)
+        );
+    }
+
+    #[test]
+    fn sub_millisecond_overlap_is_skipped() {
+        // Starts 100 s before the ride, lasts 100.0005 s: overlaps by 0.5 ms.
+        let probed = Ok(ClipInfo {
+            creation_time: t0() - chrono::Duration::seconds(100),
+            duration: Duration::from_micros(100_000_500),
+        });
+        assert_eq!(
+            plan(probed, 0.0).action,
+            Action::Skip(Skip::OutsideActivity)
+        );
+    }
+
+    #[test]
+    fn one_millisecond_overlap_still_renders() {
+        let probed = Ok(ClipInfo {
+            creation_time: t0() - chrono::Duration::seconds(100),
+            duration: Duration::from_millis(100_001),
+        });
+        assert_eq!(
+            plan(probed, 0.0).action,
+            Action::Render {
+                from: Duration::ZERO,
+                to: Duration::from_millis(1),
+                in_clip_offset: Duration::from_secs(100),
+            }
         );
     }
 

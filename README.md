@@ -99,7 +99,7 @@ If your ride is longer than your footage, let the tool align overlays to each cl
 - `--clips` takes a directory (scanned non-recursively for `.mp4`/`.mov`) and/or individual clip files.
 - Outputs are named `<clip stem>_overlay.<ext>` (`--suffix` to change); `--output-dir` defaults to each clip's own directory.
 - `--clock-offset <secs>` corrects camera clock drift (negative if the camera runs fast). Check one clip in your editor, set the offset once, re-run.
-- Clips outside the activity are skipped. Clips that start before it are rendered from activity start, and the **in-clip offset** column tells you where to place the overlay on the clip. `batch-manifest.json` in the output dir records every clip's mapping and outcome.
+- Clips outside the activity are skipped. Clips that start before it are rendered from activity start, and the **in-clip offset** column tells you where to place the overlay on the clip. `batch-manifest.json` is written to `--output-dir`, or next to the first clip when no output dir is given, and records every clip's mapping and outcome.
 - A clip with no `creation_time` tag is reported as failed (non-zero exit) but the rest of the batch still renders.
 - `--codec`, `--crf`, `--qscale`, `--chromakey`, `--fps`, `--size` and `--progress-json` work as for `render`; with `--progress-json`, each clip is announced with a `{"type":"clip",...}` line and the batch ends with a `{"type":"batch_done",...}` summary.
 - Verified with the DJI Osmo Action 4, whose `creation_time` is true UTC. Cameras that write local time need `--clock-offset` set to the timezone offset in seconds (e.g. `-32400` for JST).
