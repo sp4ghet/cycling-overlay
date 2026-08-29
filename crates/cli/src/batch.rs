@@ -5,6 +5,7 @@ use crate::args::Codec;
 use crate::probe::ClipInfo;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -106,20 +107,26 @@ pub fn output_path(out_dir: &Path, clip: &Path, suffix: &str, codec: Codec) -> P
 
 /// Expand `--clips` inputs: each path is either a directory (scanned
 /// non-recursively for .mp4/.mov, case-insensitive, sorted by name) or an
-/// explicit clip file.
+/// explicit clip file. Duplicates are dropped, keeping first-seen order.
 pub fn discover_clips(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for p in inputs {
         if p.is_dir() {
-            let mut found: Vec<PathBuf> = std::fs::read_dir(p)
-                .with_context(|| format!("reading clip directory {:?}", p))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
+            let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(p)
+                .and_then(|rd| rd.collect::<std::io::Result<Vec<_>>>())
+                .with_context(|| format!("reading clip directory {:?}", p))?;
+            let mut found: Vec<PathBuf> = entries
+                .into_iter()
+                .map(|e| e.path())
                 .filter(|f| f.is_file() && is_video_ext(f))
                 .collect();
             found.sort();
-            out.extend(found);
+            out.extend(found.into_iter().filter(|f| seen.insert(f.clone())));
         } else if p.is_file() {
-            out.push(p.clone());
+            if seen.insert(p.clone()) {
+                out.push(p.clone());
+            }
         } else {
             return Err(anyhow!("clip path does not exist: {:?}", p));
         }
@@ -306,5 +313,16 @@ mod tests {
     #[test]
     fn discover_clips_rejects_missing_path() {
         assert!(discover_clips(&[PathBuf::from("does/not/exist.mp4")]).is_err());
+    }
+
+    #[test]
+    fn discover_clips_dedupes_dir_plus_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let a = tmp.path().join("a.mp4");
+        let b = tmp.path().join("b.mp4");
+        std::fs::write(&a, b"").unwrap();
+        std::fs::write(&b, b"").unwrap();
+        let clips = discover_clips(&[tmp.path().to_path_buf(), a.clone()]).unwrap();
+        assert_eq!(clips, vec![a, b]);
     }
 }
