@@ -77,14 +77,17 @@ pub struct Loaded {
 pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
     // 1. Load activity by extension.
     let input_ext = args
+        .common
         .input
         .extension()
         .and_then(|e| e.to_str())
-        .ok_or_else(|| anyhow!("input file has no extension: {:?}", args.input))?
+        .ok_or_else(|| anyhow!("input file has no extension: {:?}", args.common.input))?
         .to_ascii_lowercase();
     let mut activity = match input_ext.as_str() {
-        "gpx" => load_gpx(&args.input).with_context(|| format!("loading GPX {:?}", args.input))?,
-        "fit" => load_fit(&args.input).with_context(|| format!("loading FIT {:?}", args.input))?,
+        "gpx" => load_gpx(&args.common.input)
+            .with_context(|| format!("loading GPX {:?}", args.common.input))?,
+        "fit" => load_fit(&args.common.input)
+            .with_context(|| format!("loading FIT {:?}", args.common.input))?,
         other => {
             return Err(anyhow!(
                 "unsupported input extension '{}'; use .gpx or .fit",
@@ -97,18 +100,18 @@ pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
     activity.prepare();
 
     // 3. Load and parse layout.
-    let layout_text = fs::read_to_string(&args.layout)
-        .with_context(|| format!("reading layout {:?}", args.layout))?;
+    let layout_text = fs::read_to_string(&args.common.layout)
+        .with_context(|| format!("reading layout {:?}", args.common.layout))?;
     let mut layout: Layout = serde_json::from_str(&layout_text)
-        .with_context(|| format!("parsing layout {:?}", args.layout))?;
+        .with_context(|| format!("parsing layout {:?}", args.common.layout))?;
 
     // 4. Apply CLI overrides (size + fps) before validation so that rect
     //    bounds checks use the final canvas dimensions.
-    if let Some((w, h)) = args.size {
+    if let Some((w, h)) = args.common.size {
         layout.canvas.width = w;
         layout.canvas.height = h;
     }
-    if let Some(fps) = args.fps {
+    if let Some(fps) = args.common.fps {
         layout.canvas.fps = fps;
     }
 
@@ -182,7 +185,7 @@ thread_local! {
 pub fn render(args: &RenderArgs) -> Result<()> {
     // Hint rayon's thread count if user passed --threads.
     // Best-effort: silently ignore if a pool is already built.
-    if let Some(n) = args.threads {
+    if let Some(n) = args.common.threads {
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .build_global();
@@ -211,7 +214,7 @@ pub fn render(args: &RenderArgs) -> Result<()> {
     }
 
     // Progress sink: indicatif bar by default, or JSON lines for the GUI.
-    let progress = if args.progress_json {
+    let progress = if args.common.progress_json {
         Progress::Json { total }
     } else {
         let pb = ProgressBar::new(total);
@@ -229,8 +232,8 @@ pub fn render(args: &RenderArgs) -> Result<()> {
 
     // Derive the background color for render_frame. ProRes keeps alpha;
     // non-ProRes codecs drop alpha and expect a solid chromakey fill.
-    let background = if args.codec.needs_chromakey() {
-        parse_chromakey(&args.chromakey)?
+    let background = if args.common.codec.needs_chromakey() {
+        parse_chromakey(&args.common.chromakey)?
     } else {
         Color::TRANSPARENT
     };
@@ -239,9 +242,9 @@ pub fn render(args: &RenderArgs) -> Result<()> {
     let out_path = args.output.clone();
     let (w, h, fps) = (loaded.canvas_width, loaded.canvas_height, loaded.fps);
     let encode_opts = EncodeOpts {
-        codec: args.codec,
-        qscale: args.qscale,
-        crf: args.crf,
+        codec: args.common.codec,
+        qscale: args.common.qscale,
+        crf: args.common.crf,
     };
     // Progress is moved into the flusher closure; nothing else reads it.
     // A local counter tracks the absolute frame number so the JSON sink can

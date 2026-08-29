@@ -10,7 +10,7 @@ fn main() {
     let args = Args::parse();
     let exit_code = match args.command {
         Command::Render(r) => {
-            let result = if r.dry_run {
+            let result = if r.common.dry_run {
                 run::dry_run(&r)
             } else {
                 run::render(&r)

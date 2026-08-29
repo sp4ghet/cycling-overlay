@@ -46,8 +46,10 @@ pub enum Command {
     Render(RenderArgs),
 }
 
-#[derive(clap::Args, Debug)]
-pub struct RenderArgs {
+/// Flags shared by `render` and `batch`: everything about *how* to render,
+/// as opposed to *what time range* / *where to write*.
+#[derive(clap::Args, Debug, Clone)]
+pub struct CommonRenderOpts {
     /// Input activity file (GPX or FIT).
     #[arg(short, long)]
     pub input: PathBuf,
@@ -55,18 +57,6 @@ pub struct RenderArgs {
     /// Layout JSON file.
     #[arg(short, long)]
     pub layout: PathBuf,
-
-    /// Output video path (should end in .mov for ProRes 4444).
-    #[arg(short, long)]
-    pub output: PathBuf,
-
-    /// Start time offset from activity start: HH:MM:SS, MM:SS, seconds, or ISO timestamp.
-    #[arg(long, value_parser = parse_time_spec_cli)]
-    pub from: Option<Duration>,
-
-    /// End time offset from activity start. Defaults to activity end.
-    #[arg(long, value_parser = parse_time_spec_cli)]
-    pub to: Option<Duration>,
 
     /// Frames per second. Overrides the layout's canvas.fps.
     #[arg(long)]
@@ -107,6 +97,24 @@ pub struct RenderArgs {
     /// drawn progress bar. Used by the GUI to stream progress.
     #[arg(long, default_value_t = false)]
     pub progress_json: bool,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct RenderArgs {
+    #[command(flatten)]
+    pub common: CommonRenderOpts,
+
+    /// Output video path (should end in .mov for ProRes 4444).
+    #[arg(short, long)]
+    pub output: PathBuf,
+
+    /// Start time offset from activity start: HH:MM:SS, MM:SS, or seconds.
+    #[arg(long, value_parser = parse_time_spec_cli)]
+    pub from: Option<Duration>,
+
+    /// End time offset from activity start. Defaults to activity end.
+    #[arg(long, value_parser = parse_time_spec_cli)]
+    pub to: Option<Duration>,
 }
 
 /// Parse time specs like:
