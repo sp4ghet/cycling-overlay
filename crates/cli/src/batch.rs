@@ -228,10 +228,12 @@ pub fn manifest_json(
     outcomes: &[Outcome],
 ) -> String {
     use serde_json::{json, Value};
+    let missing = Outcome::Failed("no outcome recorded".into());
     let clips: Vec<Value> = plan
         .iter()
-        .zip(outcomes)
-        .map(|(p, o)| {
+        .enumerate()
+        .map(|(i, p)| {
+            let o = outcomes.get(i).unwrap_or(&missing);
             let mut v = json!({
                 "clip": p.clip.to_string_lossy(),
                 "clip_start_utc": p.clip_start.map(|t| t.to_rfc3339()),
@@ -322,8 +324,13 @@ pub fn run(args: &BatchArgs) -> Result<()> {
             .clone()
             .or_else(|| p.clip.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
-        std::fs::create_dir_all(&out_dir)
-            .with_context(|| format!("creating output dir {:?}", out_dir))?;
+        if let Err(e) = std::fs::create_dir_all(&out_dir)
+            .with_context(|| format!("creating output dir {:?}", out_dir))
+        {
+            eprintln!("error: {:#}", e);
+            outcomes.push(Outcome::Failed(format!("{:#}", e)));
+            continue;
+        }
         let output = output_path(&out_dir, &p.clip, &args.suffix, args.common.codec);
 
         if args.common.progress_json {
@@ -357,6 +364,8 @@ pub fn run(args: &BatchArgs) -> Result<()> {
             }
         }
     }
+
+    debug_assert_eq!(outcomes.len(), plan.len());
 
     // Manifest goes to --output-dir, or next to the first clip.
     let manifest_dir = args
@@ -637,6 +646,20 @@ mod tests {
         assert_eq!(v["clips"][1]["status"], "skipped");
         assert_eq!(v["clips"][2]["status"], "failed");
         assert_eq!(v["clips"][2]["error"], "boom");
+    }
+
+    #[test]
+    fn manifest_json_marks_missing_outcomes_failed() {
+        let plan = sample_plan();
+        let outcomes = vec![
+            Outcome::Rendered(PathBuf::from("o/DJI_0004_D_overlay.mov")),
+            Outcome::Skipped("outside activity".into()),
+        ];
+        let json = manifest_json(t0(), HOUR, 0.0, &plan, &outcomes);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["clips"].as_array().unwrap().len(), 3);
+        assert_eq!(v["clips"][2]["status"], "failed");
+        assert_eq!(v["clips"][2]["error"], "no outcome recorded");
     }
 
     #[test]
