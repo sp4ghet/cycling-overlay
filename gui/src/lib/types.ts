@@ -57,3 +57,10 @@ export interface ExportArgs {
   to_seconds: number;
   ffmpeg_path_override: string | null;
 }
+
+export interface ClipInfo {
+  duration_seconds: number;
+  creation_time_utc: string;
+  video_codec: string | null;
+  pix_fmt: string | null;
+}

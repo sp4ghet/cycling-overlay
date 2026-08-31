@@ -8,6 +8,7 @@ import type {
   LogPayload,
   DonePayload,
   ExportArgs,
+  ClipInfo,
 } from "./types";
 
 export const sessionLoad = () => invoke<SessionState>("session_load");
@@ -26,6 +27,16 @@ export const previewFrame = (tSeconds: number, downscaleWidth?: number) =>
     tSeconds,
     downscaleWidth: downscaleWidth ?? null,
   });
+
+export const probeClip = (path: string, ffmpegPathOverride: string | null) =>
+  invoke<ClipInfo>("probe_clip", { path, ffmpegPathOverride });
+/** One JPEG frame of the clip at `tSeconds` as a data URL; `downscaleWidth` null = native width. */
+export const clipFrame = (
+  path: string,
+  tSeconds: number,
+  downscaleWidth: number | null,
+  ffmpegPathOverride: string | null,
+) => invoke<string>("clip_frame", { path, tSeconds, downscaleWidth, ffmpegPathOverride });
 
 export const watchLayout = (path: string) => invoke<void>("watch_layout", { path });
 export const unwatchLayout = () => invoke<void>("unwatch_layout");
