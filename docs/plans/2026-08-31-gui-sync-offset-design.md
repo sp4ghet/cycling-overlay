@@ -39,7 +39,9 @@ nudge); a standalone window (duplicated plumbing).
 - `Sync` toggle in the preview caption row (enabled once an activity is loaded
   and ffmpeg/ffprobe are available).
 - Clip strip: **Browse clip…**, filename, probed UTC start, display-mode badge
-  (`video` / `stills`), inline error text.
+  (`video` / `stills`), inline error text. The badge is a click toggle
+  `video` ⇄ `stills`, enabled once the `<video>` has loaded metadata — an
+  escape hatch for HEVC that "decodes" to black.
 - Composite view: clip layer (`<video>` or `<img>` still) with the overlay
   `<img>` absolutely positioned on top; checkerboard underneath.
 - Clip seekbar (0 → clip duration) replaces the activity seekbar while in sync
@@ -95,13 +97,18 @@ falls back to stills and fetches the current frame. Clip-seekbar changes call
 `clip_frame` through a serial latest-wins dispatcher — one ffmpeg in flight,
 newest pending request wins (downscaled while dragging, layout width on
 release). In video mode the element stays paused and `currentTime` follows
-the seekbar. No per-frame playback tracking.
+the seekbar. No per-frame playback tracking. Clip scrubbing commits `clipT`
+at most every 100 ms and renders the overlay downscaled (800 px) while the
+thumb is held, full-res on release (`clipDragging`).
 
 ## Session
 
 `sync_clip_path: string | null` and `clock_offset_seconds: number` (default
 0), serde-defaulted for backwards compatibility. On restore the clip is
-re-probed; failure clears it via the existing `loadError` banner.
+re-probed; failure clears it via the existing `loadError` banner. Restore
+only probes — the first still is fetched lazily when Sync is ticked, so no
+4K extract runs on the startup path. Turning Sync off returns the seekbar to
+its pre-Sync position.
 
 ## Error handling
 
@@ -118,8 +125,8 @@ re-probed; failure clears it via the existing `loadError` banner.
 - `PreviewPane.svelte` — gains the clip layer beneath the overlay image.
 - `App.svelte` — session restore of clip + offset; toggle wiring.
 - Stores (`sync-stores.ts`): `syncMode`, `syncClip`, `syncClipPath`, `clipT`,
-  `clipDisplayMode`, `clipFrameImage`, `clipFrameBusy`, `syncError`; derived
-  `syncActivityT`. The offset lives in `session.clock_offset_seconds`.
+  `clipDisplayMode`, `clipFrameImage`, `clipFrameBusy`, `clipDragging`,
+  `videoAvailable`, `syncError`; derived `syncActivityT`. The offset lives in `session.clock_offset_seconds`.
   `sync-actions.ts` holds `loadSyncClip` (probe + first still), shared by the
   picker and session restore.
 

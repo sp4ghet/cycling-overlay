@@ -26,7 +26,8 @@
 - `createLatestWins` gained a `serial` option (one fetch in flight, newest pending args win); `clip-frame-dispatcher.ts` uses it so ffmpeg never fans out. Release-width stills are scaled to the layout width, not native.
 - `loadSyncClip` lives in `gui/src/lib/sync-actions.ts` (the Task 6 note's "do that" option) and is called by both `SyncStrip` and `App` restore.
 - The `<video>` metadata timeout is a `use:metadataTimeout` element-mount action, and the element is `{#key $syncClip}`-remounted so re-picking the same path re-runs the probe. Stills is the default display mode; `video` is only set on `loadedmetadata` with `videoWidth > 0`.
-- Final counts: 38 vitest tests; 28 cargo tests in `cycling-overlay-gui` plus 1 `#[ignore]`d real-ffmpeg smoke test.
+- Polish after Task 7 (`a925c10`): the display-mode badge is a click toggle `video` ⇄ `stills`, enabled only once the `<video>` reported metadata (`videoAvailable` store) — escape hatch for HEVC that decodes black; session restore only probes (`loadSyncClip(path, { fetchFrame: false })`) and the first still is fetched lazily when Sync is ticked; clip scrubbing commits `clipT` at most every 100 ms and renders the overlay downscaled while dragging (`clipDragging` store); unticking Sync restores the pre-Sync seekbar position.
+- Final counts: 41 vitest tests (7 files); 28 cargo tests in `cycling-overlay-gui` plus 1 `#[ignore]`d real-ffmpeg smoke test.
 
 ---
 
