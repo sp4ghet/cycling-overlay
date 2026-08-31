@@ -23,6 +23,20 @@ pub fn on_path(binary_name: &str) -> Option<PathBuf> {
     which::which(binary_name).ok()
 }
 
+/// A `Command` for a helper tool that never flashes a console window on
+/// Windows (`CREATE_NO_WINDOW`); a plain `Command` elsewhere.
+pub fn quiet_command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Resolution order: override > sibling-of-exe > PATH.
 pub fn resolve(
     override_path: Option<&Path>,
@@ -50,7 +64,7 @@ pub fn probe_ffmpeg(override_path: Option<PathBuf>) -> Result<PathBuf, String> {
             binary_name
         )
     })?;
-    let output = Command::new(&path)
+    let output = quiet_command(&path)
         .arg("-version")
         .output()
         .map_err(|e| format!("failed to run {}: {}", path.display(), e))?;

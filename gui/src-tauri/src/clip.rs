@@ -3,10 +3,11 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use tauri::Manager;
 
-use crate::binary::{self, tool_name};
+use crate::binary::{self, quiet_command, tool_name};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ClipInfo {
@@ -111,16 +112,23 @@ fn resolve_tool(base: &str, override_path: Option<&Path>) -> Result<PathBuf, Str
     })
 }
 
+/// Probe a clip with ffprobe. Also allows `path` through the asset protocol
+/// so the frontend's `<video>` can load it via `convertFileSrc`, including a
+/// clip restored from a saved session (no dialog pick involved).
 #[tauri::command]
 pub fn probe_clip(
+    app: tauri::AppHandle,
     path: PathBuf,
     ffmpeg_path_override: Option<PathBuf>,
 ) -> Result<ClipInfo, String> {
+    app.asset_protocol_scope()
+        .allow_file(&path)
+        .map_err(|e| e.to_string())?;
     let ffprobe = resolve_tool(
         "ffprobe",
         ffprobe_override_from(ffmpeg_path_override.as_deref()).as_deref(),
     )?;
-    let out = Command::new(&ffprobe)
+    let out = quiet_command(&ffprobe)
         .args([
             "-v",
             "error",
@@ -143,71 +151,65 @@ pub fn probe_clip(
     parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// How far before `t` the accurate seek jumps (input-side `-ss`) before
-/// decoding forward to the exact frame. Must exceed the clip's GOP length
-/// (DJI: <= 1-2 s) or the pre-seek lands past the keyframe we need.
-const PRE_SEEK_S: f64 = 2.0;
-
-/// Build the ffmpeg argv that writes one PNG frame of `clip` at `t` to stdout.
-///
-/// `accurate = false`: a single `-ss t` before `-i`, which snaps to the
-/// nearest keyframe (fast, +-GOP/2). `accurate = true`: `-ss (t - PRE_SEEK_S)`
-/// before `-i` for a cheap keyframe jump, then `-ss PRE_SEEK_S` after it so
-/// ffmpeg decodes only the last couple of seconds up to the exact frame. A
-/// lone output-side `-ss` would instead decode from the start of the file.
-pub fn ffmpeg_frame_args(
-    clip: &Path,
-    t: f64,
-    downscale_width: Option<u32>,
-    accurate: bool,
-) -> Vec<String> {
-    let t = t.max(0.0);
-    let secs = |x: f64| format!("{:.3}", x);
-    let mut a: Vec<String> = vec!["-v".into(), "error".into(), "-nostdin".into()];
-    let pre = if accurate {
-        (t - PRE_SEEK_S).max(0.0)
-    } else {
-        t
-    };
-    a.extend(["-ss".to_string(), secs(pre)]);
-    a.extend(["-i".to_string(), clip.to_string_lossy().into_owned()]);
-    if accurate {
-        a.extend(["-ss".to_string(), secs(t - pre)]);
-    }
-    a.extend(["-frames:v".to_string(), "1".to_string()]);
+/// Build the ffmpeg argv that writes one JPEG frame of `clip` at `t` to
+/// stdout. Input-side `-ss` is frame-accurate on modern ffmpeg (seeks to the
+/// preceding keyframe and decodes forward), so a single seek is both fast and
+/// exact. The path is passed as an `OsString`, so non-UTF-8 paths survive.
+pub fn ffmpeg_frame_args(clip: &Path, t: f64, downscale_width: Option<u32>) -> Vec<OsString> {
+    let mut a: Vec<OsString> = ["-v", "error", "-nostdin", "-ss"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    a.push(format!("{:.3}", t.max(0.0)).into());
+    a.push("-i".into());
+    a.push(OsString::from(clip));
+    a.extend(["-frames:v", "1"].map(OsString::from));
     if let Some(w) = downscale_width {
-        a.extend(["-vf".to_string(), format!("scale={}:-2", w)]);
+        a.push("-vf".into());
+        a.push(format!("scale={}:-2", w).into());
     }
-    a.extend([
-        "-f".to_string(),
-        "image2pipe".to_string(),
-        "-c:v".to_string(),
-        "png".to_string(),
-        "-".to_string(),
-    ]);
+    a.extend(
+        [
+            "-pix_fmt",
+            "yuvj420p",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "3",
+            "-",
+        ]
+        .map(OsString::from),
+    );
     a
 }
 
-/// Extract one frame as a `data:image/png;base64,…` URL.
+/// Extract one frame as a `data:image/jpeg;base64,…` URL. Runs ffmpeg on a
+/// blocking thread so a slow seek does not stall the IPC handler.
 #[tauri::command]
-pub fn clip_frame(
+pub async fn clip_frame(
     path: PathBuf,
     t_seconds: f64,
     downscale_width: Option<u32>,
-    accurate: bool,
     ffmpeg_path_override: Option<PathBuf>,
 ) -> Result<String, String> {
     let ffmpeg = resolve_tool("ffmpeg", ffmpeg_path_override.as_deref())?;
-    let out = Command::new(&ffmpeg)
-        .args(ffmpeg_frame_args(
-            &path,
-            t_seconds,
-            downscale_width,
-            accurate,
-        ))
-        .output()
-        .map_err(|e| format!("failed to run ffmpeg: {}", e))?;
-    if !out.status.success() || out.stdout.is_empty() {
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        quiet_command(&ffmpeg)
+            .args(ffmpeg_frame_args(&path, t_seconds, downscale_width))
+            .output()
+            .map_err(|e| format!("failed to run ffmpeg: {}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if out.status.success() && out.stdout.is_empty() {
+        return Err(format!(
+            "no frame at {:.3}s (past the end of the clip?)",
+            t_seconds
+        ));
+    }
+    if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stderr = stderr.trim();
         let tail = if stderr.is_empty() {
@@ -221,7 +223,7 @@ pub fn clip_frame(
         ));
     }
     Ok(format!(
-        "data:image/png;base64,{}",
+        "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(&out.stdout)
     ))
 }
@@ -229,6 +231,7 @@ pub fn clip_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// Verbatim `ffprobe` output (whitespace aside) for a DJI Osmo Action 4
     /// clip, using the exact `-show_entries` that `probe_clip` passes.
@@ -370,50 +373,70 @@ mod tests {
         assert_eq!(ffprobe_override_from(None), None);
     }
 
-    #[test]
-    fn ffmpeg_args_fast_vs_accurate_seek() {
-        let clip = Path::new("c.mp4");
-        let fast = ffmpeg_frame_args(clip, 12.5, Some(800), false);
-        // Fast seek: -ss before -i.
-        let i_ss = fast.iter().position(|a| a == "-ss").unwrap();
-        let i_in = fast.iter().position(|a| a == "-i").unwrap();
-        assert!(i_ss < i_in, "{fast:?}");
-        assert!(fast.contains(&"scale=800:-2".to_string()));
-        // Accurate seek: a coarse -ss before -i, then an exact -ss after it.
-        let accurate = ffmpeg_frame_args(clip, 12.5, None, true);
-        let ss: Vec<usize> = accurate
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| *a == "-ss")
-            .map(|(i, _)| i)
-            .collect();
-        let i_in = accurate.iter().position(|a| a == "-i").unwrap();
-        assert_eq!(ss.len(), 2, "{accurate:?}");
-        assert!(ss[0] < i_in && ss[1] > i_in, "{accurate:?}");
-        assert_eq!(accurate[ss[0] + 1], "10.500");
-        assert_eq!(accurate[ss[1] + 1], "2.000");
-        assert!(!accurate.iter().any(|a| a.starts_with("scale=")));
-        assert_eq!(accurate.last().unwrap(), "-"); // PNG to stdout
+    /// Borrow the argv as `&str`s for readable assertions.
+    fn strs(a: &[OsString]) -> Vec<&str> {
+        a.iter().map(|x| x.to_str().unwrap()).collect()
     }
 
     #[test]
-    fn accurate_seek_near_start_clamps() {
-        let a = ffmpeg_frame_args(Path::new("c.mp4"), 0.5, None, true);
+    fn ffmpeg_args_seek_is_input_side() {
+        let a = ffmpeg_frame_args(Path::new("c.mp4"), 12.5, None);
+        let a = strs(&a);
         let ss: Vec<usize> = a
             .iter()
             .enumerate()
-            .filter(|(_, x)| *x == "-ss")
+            .filter(|(_, x)| **x == "-ss")
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(ss.len(), 2, "{a:?}");
-        assert_eq!(a[ss[0] + 1], "0.000");
-        assert_eq!(a[ss[1] + 1], "0.500");
+        let i_in = a.iter().position(|x| *x == "-i").unwrap();
+        assert_eq!(ss.len(), 1, "{a:?}");
+        assert!(ss[0] < i_in, "{a:?}");
+        assert_eq!(a[ss[0] + 1], "12.500");
+        assert_eq!(a[i_in + 1], "c.mp4");
+        assert_eq!(*a.last().unwrap(), "-"); // image to stdout
+        assert!(a.contains(&"mjpeg"), "{a:?}");
     }
 
     #[test]
     fn ffmpeg_args_clamp_negative_time() {
-        let a = ffmpeg_frame_args(Path::new("c.mp4"), -3.0, None, true);
-        assert!(a.contains(&"0.000".to_string()));
+        let a = ffmpeg_frame_args(Path::new("c.mp4"), -3.0, None);
+        let a = strs(&a);
+        let i_ss = a.iter().position(|x| *x == "-ss").unwrap();
+        assert_eq!(a[i_ss + 1], "0.000");
+    }
+
+    #[test]
+    fn ffmpeg_args_scale_optional() {
+        let scaled = ffmpeg_frame_args(Path::new("c.mp4"), 1.0, Some(800));
+        assert!(strs(&scaled).contains(&"scale=800:-2"));
+        let full = ffmpeg_frame_args(Path::new("c.mp4"), 1.0, None);
+        assert!(!strs(&full).iter().any(|x| x.starts_with("scale=")));
+    }
+
+    /// Smoke test against a real ffmpeg and a real clip; run with
+    /// `cargo test -p cycling-overlay-gui -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_ffmpeg_emits_jpeg() {
+        let Ok(ffmpeg) = which::which("ffmpeg") else {
+            return;
+        };
+        let clip = Path::new(
+            "C:/Users/sp4ghet/Videos/Video Editing/Projects/arakawa 2026/Footage/DJI_20260828070005_0124_D.MP4",
+        );
+        if !clip.exists() {
+            return;
+        }
+        let out = Command::new(ffmpeg)
+            .args(ffmpeg_frame_args(clip, 5.0, Some(320)))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(&out.stdout[..2], &[0xFF, 0xD8], "not a JPEG SOI marker");
     }
 
     /// An audio file whose only "video" stream is embedded cover art has no
