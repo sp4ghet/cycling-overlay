@@ -1,3 +1,6 @@
+//! Parallel render pipeline building blocks shared by the CLI export path
+//! and the GUI's overlay streaming.
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -48,13 +51,11 @@ impl Iterator for FrameScheduler {
 /// at `next_expected`. If the buffer grows past `cap`, callers should
 /// block before pushing more (synchronization is the caller's problem).
 pub struct ReorderBuffer {
-    #[allow(dead_code)] // kept for future tuning
     cap: usize,
     next_expected: u64,
     map: BTreeMap<u64, Vec<u8>>,
 }
 
-#[allow(dead_code)] // kept for future tuning
 impl ReorderBuffer {
     pub fn new(cap: usize) -> Self {
         Self {

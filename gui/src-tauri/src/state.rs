@@ -46,6 +46,12 @@ impl AppState {
         let a = g.activity.as_ref()?;
         Some(f(l, a))
     }
+    /// Owned snapshot for long-running work (streaming) so a mid-stream
+    /// layout reload can't race the render.
+    pub fn snapshot(&self) -> Option<(Layout, Activity)> {
+        let g = self.inner.lock().ok()?;
+        Some((g.layout.clone()?, g.activity.clone()?))
+    }
 }
 
 #[derive(Serialize)]

@@ -7,6 +7,7 @@ mod preview;
 mod progress;
 mod session;
 mod state;
+mod stream;
 mod watcher;
 
 #[tauri::command]
@@ -21,6 +22,7 @@ fn main() {
         .manage(preview::TextState::default())
         .manage(watcher::WatcherHandle::default())
         .manage(export::ExportHandle::default())
+        .manage(stream::StreamState::default())
         .invoke_handler(tauri::generate_handler![
             hello_from_rust,
             session::session_load,
@@ -31,6 +33,8 @@ fn main() {
             clip::clip_frame,
             state::load_activity,
             state::load_layout,
+            stream::start_overlay_stream,
+            stream::stop_overlay_stream,
             preview::preview_frame,
             watcher::watch_layout,
             watcher::unwatch_layout,
