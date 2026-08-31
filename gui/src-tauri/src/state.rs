@@ -79,7 +79,7 @@ pub fn load_activity(state: tauri::State<AppState>, path: PathBuf) -> Result<Act
     activity.prepare();
 
     let duration_seconds = activity.duration().as_secs_f64();
-    let start_time_utc = activity.start_time.to_rfc3339();
+    let start_time_utc = crate::clip::fmt_utc(activity.start_time);
     let sample_count = activity.samples.len();
     let metrics_present: Vec<String> = activity::Metric::ALL
         .iter()

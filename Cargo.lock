@@ -731,6 +731,7 @@ dependencies = [
  "activity",
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "layout",
  "libc",
  "notify",
