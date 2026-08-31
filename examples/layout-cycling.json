@@ -8,7 +8,7 @@
         "accent": "#00cccc",
         "shadow": null
     },
-    "rider": { "weight_kg": 55.0 },
+    "rider": { "weight_kg": 65.0 },
     "widgets": [
         {
             "type": "readout", "id": "power_readout",
@@ -67,6 +67,13 @@
             "unit_font_size": 32.0
         },
         {
+            "type": "readout", "id": "gradient_readout",
+            "metric": "gradient",
+            "rect": { "x": 600, "y": 340, "w": 280, "h": 140 },
+            "label": "GRAD", "decimals": 1, "font_size": 80.0,
+            "unit_font_size": 32.0
+        },
+        {
             "type": "bar", "id": "distance_bar",
             "metric": "distance",
             "rect": { "x": 50, "y": 260, "w": 1460, "h": 40 },
@@ -81,7 +88,9 @@
         },
         {
             "type": "elevation_profile", "id": "elev_profile",
-            "rect": { "x": 50, "y": 60, "w": 1460, "h": 180 }
+            "rect": { "x": 50, "y": 60, "w": 1460, "h": 180 },
+            "show_altitude": true,
+            "show_gradient": true
         },
         {
             "type": "meter", "id": "speed_meter",

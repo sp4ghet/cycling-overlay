@@ -19,8 +19,23 @@
     probeCli,
   } from "../lib/tauri";
   import CodecSelect from "./CodecSelect.svelte";
+  import LapsPanel from "./LapsPanel.svelte";
   import { ffmpegMissing, cliMissing, loadError } from "../lib/runtime-stores";
   import { parseTimeSpec, formatTimeSpec } from "../lib/time";
+  import { buildCommand } from "../lib/command";
+  import { syncLaps } from "../lib/laps";
+
+  $: command = buildCommand($session, $session.cli_path_override);
+  let copied = false;
+  async function copyCommand() {
+    try {
+      await navigator.clipboard.writeText(command);
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    } catch (e) {
+      console.error("clipboard write failed:", e);
+    }
+  }
 
   // Uncontrolled time-range inputs: we grab DOM refs via bind:this and
   // write `.value` manually when the session changes — but skip the write
@@ -94,6 +109,9 @@
         to_seconds: info.duration_seconds,
       }));
       previewT.set(0);
+      // Re-resolve the session's lap specs against the new file; a
+      // failure just shows in the Laps panel and keeps the specs.
+      await syncLaps($session.laps);
       try {
         const url = await previewFrame(0);
         previewImage.set(url);
@@ -166,6 +184,7 @@
         from_seconds: $session.from_seconds,
         to_seconds: $session.to_seconds,
         ffmpeg_path_override: $session.ffmpeg_path_override,
+        laps: $session.laps,
       });
     } catch (e) {
       exportStatus.set("error");
@@ -230,6 +249,8 @@
     </div>
   </div>
 
+  <LapsPanel />
+
   <button
     class="primary"
     on:click={doExport}
@@ -243,6 +264,12 @@
   >
     {$exportStatus === "running" ? "Exporting…" : "Export"}
   </button>
+
+  <div class="row command">
+    <label for="cli-command">Command</label>
+    <textarea id="cli-command" readonly rows="4" value={command}></textarea>
+    <button on:click={copyCommand}>{copied ? "Copied" : "Copy"}</button>
+  </div>
 </aside>
 
 <style>
@@ -317,5 +344,20 @@
     background: #333;
     color: #888;
     cursor: not-allowed;
+  }
+  .command {
+    margin-top: 1.25rem;
+  }
+  .command textarea {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    padding: 0.3rem;
+    background: #1a1a1a;
+    color: #ccc;
+    border: 1px solid #444;
+    font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+    font-size: 0.75rem;
+    word-break: break-all;
   }
 </style>

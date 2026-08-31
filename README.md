@@ -21,7 +21,7 @@ Render ride telemetry — speed, HR, power, cadence, distance, elevation, course
 
 ## Desktop GUI (recommended)
 
-The GUI wraps the CLI with file pickers, a scrubbable preview, codec presets, progress / cancel, and live layout reload.
+The GUI wraps the CLI with file pickers, a scrubbable preview, codec presets, progress / cancel, and live layout reload. Its **Laps** panel takes a Strava analysis URL (select a range on Strava's analysis page and copy the URL it changes to) or a `FROM-TO` time range, shows the resolved times, applies the laps to the preview, and can set the export range to a lap; the **Command** box shows the equivalent `cycling-overlay render …` line to copy.
 
 Build + launch:
 
@@ -77,6 +77,7 @@ For the chromakey codecs the overlay renders on a solid fill color (default mage
 | `-o, --output <PATH>` | Output video path. |
 | `--from <TIME>` | Start: `HH:MM:SS`, `MM:SS`, or seconds (fractional OK). |
 | `--to <TIME>` | End (defaults to activity end). |
+| `--lap <SPEC>` | Define a lap: `0:42:00-1:05:30` (same time forms as `--from`), or a Strava analysis URL — select a range on Strava's analysis page and copy the URL it changes to (`https://www.strava.com/activities/<id>/analysis/<start>/<end>`; the numbers are row indices, resolved against the file's samples, so use the same activity Strava has). Repeatable. Used by `elevation_profile` widgets with `"range": "lap"`; replaces any laps recorded in a FIT file. Laps must not overlap. `--dry-run` lists the laps in effect. |
 | `--codec <CODEC>` | See table above. |
 | `--crf <N>` | Quality for H.264 / HEVC (lower = better, default 20). |
 | `--qscale <N>` | Quality for ProRes (lower = larger, default 11). |
@@ -101,7 +102,7 @@ If your ride is longer than your footage, let the tool align overlays to each cl
 - `--clock-offset <secs>` corrects camera clock drift (negative if the camera runs fast). Check one clip in your editor, set the offset once, re-run.
 - Clips outside the activity are skipped. Clips that start before it are rendered from activity start, and the **in-clip offset** column tells you where to place the overlay on the clip. `batch-manifest.json` is written to `--output-dir`, or next to the first clip when no output dir is given, and records every clip's mapping and outcome.
 - A clip with no `creation_time` tag is reported as failed (non-zero exit) but the rest of the batch still renders.
-- `--codec`, `--crf`, `--qscale`, `--chromakey`, `--fps`, `--size` and `--progress-json` work as for `render`; with `--progress-json`, each clip is announced with a `{"type":"clip",...}` line and the batch ends with a `{"type":"batch_done",...}` summary.
+- `--codec`, `--crf`, `--qscale`, `--chromakey`, `--fps`, `--size`, `--lap` and `--progress-json` work as for `render`; with `--progress-json`, each clip is announced with a `{"type":"clip",...}` line and the batch ends with a `{"type":"batch_done",...}` summary.
 - Verified with the DJI Osmo Action 4, whose `creation_time` is true UTC. Cameras that write local time need `--clock-offset` set to the timezone offset in seconds (e.g. `-32400` for JST).
 
 Full help: `cycling-overlay batch --help`.

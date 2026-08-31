@@ -16,6 +16,9 @@ pub struct SessionState {
     pub to_seconds: Option<f64>,
     pub cli_path_override: Option<PathBuf>,
     pub ffmpeg_path_override: Option<PathBuf>,
+    /// Lap specs exactly as typed: `FROM-TO` or a Strava analysis URL.
+    /// Resolved against the loaded activity, never stored resolved.
+    pub laps: Vec<String>,
 }
 
 impl Default for SessionState {
@@ -31,6 +34,7 @@ impl Default for SessionState {
             to_seconds: None,
             cli_path_override: None,
             ffmpeg_path_override: None,
+            laps: Vec::new(),
         }
     }
 }
@@ -86,6 +90,20 @@ mod tests {
         let s = load_from_str(r#"{"codec":"h264_nvenc"}"#).unwrap();
         assert_eq!(s.codec, "h264_nvenc");
         assert_eq!(s.quality, 20);
+    }
+
+    #[test]
+    fn laps_default_empty_and_round_trip() {
+        let s = load_from_str(r#"{"codec":"h264"}"#).unwrap();
+        assert!(s.laps.is_empty());
+
+        let mut with = s.clone();
+        with.laps = vec![
+            "0-5".into(),
+            "https://www.strava.com/activities/1/analysis/2/5".into(),
+        ];
+        let back = load_from_str(&to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.laps, with.laps);
     }
 
     #[test]

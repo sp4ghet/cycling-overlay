@@ -16,6 +16,7 @@ Working examples you can copy and edit live in [`../examples/`](../examples/):
     "units":  { "speed": "kmh", "distance": "km", "elevation": "m", "temp": "c" },
     "theme":  { "font": "Inter", "fg": "#ffffff", "accent": "#ffcc00", "shadow": null },
     "rider":  { "weight_kg": 73.0 },
+    "timezone": "+09:00",
     "widgets": [ ... ]
 }
 ```
@@ -27,6 +28,7 @@ Working examples you can copy and edit live in [`../examples/`](../examples/):
 | `units` | Display units. `speed`: `kmh` or `mph`. `distance`: `km` or `mi`. `elevation`: `m` or `ft`. `temp`: `c` or `f`. |
 | `theme` | Colors and font family. `fg` is the default widget color; `accent` is used for labels and highlights. Both are `#rrggbb`. `shadow` is reserved for future use — set to `null`. |
 | `rider` *(optional)* | Rider properties. `weight_kg` is used to compute the W/kg (`power_to_weight`) metric. |
+| `timezone` *(optional)* | Fixed UTC offset used by the `time_of_day` metric: `"+09:00"`, `"-05:30"`, `"+0900"`, `"+09"` or `"Z"`. Named zones (`Asia/Tokyo`) are not accepted. When omitted, the local timezone of the machine doing the rendering is used. |
 | `widgets` | Array of widget objects described below. |
 
 ## Widgets
@@ -58,6 +60,8 @@ Displays a single metric as a formatted number with a unit (e.g. `36.5 km/h`). L
 
 `metric` is any of: `speed`, `heart_rate` (alias `hr`), `power`, `cadence`, `altitude` (alias `elevation`), `distance`, `elev_gain` (alias `elevation_gain`), `gradient`, `time_elapsed`, `time_of_day`, `w_per_kg` (alias `power_to_weight`).
 
+`time_elapsed` renders as `M:SS` / `H:MM:SS` from the start of the activity. `time_of_day` renders the wall clock as 24-hour `HH:MM:SS`, derived from the activity's recorded start time and the layout's top-level `timezone` (or the rendering machine's local zone when unset). Both ignore `decimals` and have no unit.
+
 `label_font_size` and `unit_font_size` are optional; both default to derivations of `font_size`.
 
 ### `bar` — horizontal progress bar
@@ -88,14 +92,21 @@ Projects the activity's lat/lon onto the rect and draws the full path, with a mo
 
 ### `elevation_profile` — elevation-vs-distance trace
 
-Plots the elevation profile with a progress marker at the current distance.
+Plots the elevation profile with a progress marker at the current distance. Optionally labels the marker with the current altitude and gradient.
 
 ```json
 {
     "type": "elevation_profile", "id": "elev_profile",
-    "rect": { "x": 80, "y": 60, "w": 600, "h": 180 }
+    "rect": { "x": 80, "y": 60, "w": 600, "h": 180 },
+    "show_altitude": true,
+    "show_gradient": true,
+    "range": "lap"
 }
 ```
+
+`range` is `"full"` (default) or `"lap"`. With `"lap"`, the widget draws only the lap containing the current time: the x-axis spans that lap's distance and the y-axis rescales to its altitude range, so a single climb fills the rect. Whenever the current time is outside every lap (before the first, in a gap, or on a ride with no laps at all) the full ride is drawn instead, so nothing ever disappears. Laps come from FIT `Lap` messages (GPX has none), or from `--lap` on the command line / the GUI's Laps panel — either `FROM-TO` or a Strava analysis URL — which replaces the file's laps; see the README.
+
+`show_altitude` and `show_gradient` both default to `false`. When either is on, the text sits beside the marker, bottom-aligned to the rect, and travels with it: altitude on top (small, an integer in the layout's elevation unit, e.g. `534 m`), gradient below (large, signed with one decimal, e.g. `+7.1%`). The block flips to the left of the marker when it would run past the rect's right edge. Text sizes scale with the rect height (gradient about 25 %, altitude about 15 %). A missing value renders as `--`.
 
 ### `meter` — linear scale for scalar metrics
 

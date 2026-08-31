@@ -147,17 +147,7 @@ pub enum Outcome {
 }
 
 /// `HH:MM:SS`, with `.mmm` appended only when there is a fractional part.
-pub fn hms(d: Duration) -> String {
-    let total_ms = d.as_millis();
-    let ms = total_ms % 1000;
-    let s = total_ms / 1000;
-    let base = format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60);
-    if ms == 0 {
-        base
-    } else {
-        format!("{}.{:03}", base, ms)
-    }
-}
+pub use activity::hms;
 
 fn file_name(p: &Path) -> String {
     p.file_name()
@@ -289,7 +279,7 @@ fn dir_for(args: &BatchArgs, clip: &Path) -> PathBuf {
 
 /// Entry point for `cycling-overlay batch`.
 pub fn run(args: &BatchArgs) -> Result<()> {
-    let activity = load_activity(&args.common.input)?;
+    let activity = load_activity(&args.common)?;
     let start = activity.start_time;
     let dur = activity.duration();
     // Validate the layout once up front so a broken layout aborts before any

@@ -1,4 +1,6 @@
-use activity::{load_fit, load_gpx, metric_present_on_activity, Activity, Metric};
+use activity::{
+    apply_lap_specs, hms, load_fit, load_gpx, metric_present_on_activity, Activity, Metric,
+};
 use anyhow::{anyhow, Context, Result};
 use indicatif::{ProgressBar, ProgressStyle};
 use layout::{Layout, MetricCatalog};
@@ -72,8 +74,10 @@ pub struct Loaded {
     pub warnings: Vec<layout::Warning>,
 }
 
-/// Load a GPX or FIT file by extension and compute derived metrics.
-pub fn load_activity(path: &std::path::Path) -> Result<Activity> {
+/// Load a GPX or FIT file by extension, compute derived metrics, and apply
+/// any `--lap` definitions.
+pub fn load_activity(common: &CommonRenderOpts) -> Result<Activity> {
+    let path = common.input.as_path();
     let input_ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -90,6 +94,7 @@ pub fn load_activity(path: &std::path::Path) -> Result<Activity> {
         }
     };
     activity.prepare();
+    apply_lap_specs(&mut activity, &common.laps)?;
     Ok(activity)
 }
 
@@ -154,7 +159,7 @@ pub fn print_warnings(warnings: &[layout::Warning]) {
 /// compute the time range. Shared between `--dry-run` and the real render path.
 pub fn load_and_validate(args: &RenderArgs) -> Result<Loaded> {
     // 1–2. Load activity by extension and prepare derived metrics.
-    let activity = load_activity(&args.common.input)?;
+    let activity = load_activity(&args.common)?;
 
     let (layout, warnings) = load_and_validate_layout(&args.common, &activity)?;
 
@@ -365,6 +370,29 @@ pub fn dry_run(args: &RenderArgs) -> Result<()> {
         l.activity.duration().as_secs(),
         l.activity.samples.len()
     );
+    if l.activity.laps.is_empty() {
+        println!("Laps: none");
+    } else {
+        // With --lap, activity.laps mirrors the specs in order; without,
+        // the laps came from the file and carry no source label.
+        let list: Vec<String> = l
+            .activity
+            .laps
+            .iter()
+            .enumerate()
+            .map(|(i, lp)| {
+                let label = args
+                    .common
+                    .laps
+                    .get(i)
+                    .and_then(|spec| spec.source_label())
+                    .map(|src| format!(" [{src}]"))
+                    .unwrap_or_default();
+                format!("{}-{}{}", hms(lp.start), hms(lp.end), label)
+            })
+            .collect();
+        println!("Laps: {} ({})", list.len(), list.join(", "));
+    }
     let available: Vec<&str> = Metric::ALL
         .iter()
         .filter(|m| metric_present_on_activity(**m, &l.activity.samples))

@@ -1,5 +1,7 @@
-use activity::Activity;
+use activity::{Activity, Lap};
 use layout::Layout;
+
+use crate::laps::{apply_specs, LapInfo};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -13,6 +15,9 @@ pub struct AppState {
 struct Inner {
     activity: Option<Activity>,
     activity_path: Option<PathBuf>,
+    /// Laps as loaded from the file, so the GUI can revert to them when
+    /// its own lap list is emptied.
+    file_laps: Vec<Lap>,
     layout: Option<Layout>,
     layout_path: Option<PathBuf>,
 }
@@ -20,8 +25,19 @@ struct Inner {
 impl AppState {
     pub fn set_activity(&self, a: Activity, p: PathBuf) {
         let mut g = self.inner.lock().unwrap();
+        g.file_laps = a.laps.clone();
         g.activity = Some(a);
         g.activity_path = Some(p);
+    }
+    /// Mutable access to the activity plus the laps the file carried.
+    pub fn with_activity_mut<R>(&self, f: impl FnOnce(&mut Activity, &[Lap]) -> R) -> Option<R> {
+        let mut g = self.inner.lock().ok()?;
+        let Inner {
+            activity,
+            file_laps,
+            ..
+        } = &mut *g;
+        Some(f(activity.as_mut()?, file_laps))
     }
     pub fn set_layout(&self, l: Layout, p: PathBuf) {
         let mut g = self.inner.lock().unwrap();
@@ -91,6 +107,15 @@ pub fn load_activity(state: tauri::State<AppState>, path: PathBuf) -> Result<Act
         sample_count,
         metrics_present,
     })
+}
+
+/// Put the GUI's lap specs into effect on the loaded activity (so the
+/// preview honours `"range": "lap"`) and return the resolved laps.
+#[tauri::command]
+pub fn set_laps(state: tauri::State<AppState>, specs: Vec<String>) -> Result<Vec<LapInfo>, String> {
+    state
+        .with_activity_mut(|activity, file_laps| apply_specs(activity, file_laps, &specs))
+        .ok_or("no activity loaded")?
 }
 
 #[tauri::command]

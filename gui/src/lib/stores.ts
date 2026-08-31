@@ -1,5 +1,5 @@
 import { writable, type Writable } from "svelte/store";
-import type { SessionState, ActivityInfo, LayoutInfo, ProgressPayload } from "./types";
+import type { SessionState, ActivityInfo, LayoutInfo, LapInfo, ProgressPayload } from "./types";
 import { sessionSave } from "./tauri";
 
 const defaultSession: SessionState = {
@@ -13,11 +13,17 @@ const defaultSession: SessionState = {
   to_seconds: null,
   cli_path_override: null,
   ffmpeg_path_override: null,
+  laps: [],
 };
 
 export const session: Writable<SessionState> = writable(defaultSession);
 export const activityInfo: Writable<ActivityInfo | null> = writable(null);
 export const layoutInfo: Writable<LayoutInfo | null> = writable(null);
+
+/** Laps currently in effect on the backend activity (resolved). */
+export const lapInfos: Writable<LapInfo[]> = writable([]);
+/** Last error from applying the session's lap specs, if any. */
+export const lapsError: Writable<string | null> = writable(null);
 
 export const previewT: Writable<number> = writable(0);
 export const previewImage: Writable<string | null> = writable(null);

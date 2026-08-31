@@ -54,6 +54,7 @@ pub fn render_frame(
                     &layout.theme,
                     &layout.units,
                     rider,
+                    layout.timezone,
                     *rect,
                     metric,
                     label,
@@ -81,11 +82,22 @@ pub fn render_frame(
                     t,
                 );
             }
-            Widget::ElevationProfile { id: _, rect } => {
+            Widget::ElevationProfile {
+                id: _,
+                rect,
+                show_altitude,
+                show_gradient,
+                range,
+            } => {
                 crate::widgets::elevation_profile::render_elevation_profile(
                     pixmap,
+                    text_ctx,
                     &layout.theme,
+                    &layout.units,
                     *rect,
+                    *show_altitude,
+                    *show_gradient,
+                    *range,
                     activity,
                     t,
                 );
@@ -213,6 +225,7 @@ mod tests {
                 shadow: None,
             },
             rider: None,
+            timezone: None,
             widgets: vec![],
         }
     }

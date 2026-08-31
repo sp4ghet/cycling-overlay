@@ -2,6 +2,7 @@
 
 mod binary;
 mod export;
+mod laps;
 mod preview;
 mod progress;
 mod session;
@@ -28,6 +29,7 @@ fn main() {
             binary::probe_cli,
             state::load_activity,
             state::load_layout,
+            state::set_laps,
             preview::preview_frame,
             watcher::watch_layout,
             watcher::unwatch_layout,

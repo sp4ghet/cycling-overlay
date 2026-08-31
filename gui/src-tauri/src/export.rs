@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -22,6 +23,9 @@ pub struct ExportArgs {
     pub to_seconds: f64,
     #[serde(default)]
     pub ffmpeg_path_override: Option<PathBuf>,
+    /// `--lap` specs, passed through verbatim (the CLI resolves them).
+    #[serde(default)]
+    pub laps: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -70,30 +74,42 @@ fn fmt_time(secs: f64) -> String {
     }
 }
 
+/// Everything after the binary on the CLI command line.
+fn cli_args(args: &ExportArgs) -> Vec<OsString> {
+    let mut v: Vec<OsString> = vec![
+        "render".into(),
+        "-i".into(),
+        args.input.clone().into(),
+        "-l".into(),
+        args.layout.clone().into(),
+        "-o".into(),
+        args.output.clone().into(),
+        "--codec".into(),
+        args.codec.clone().into(),
+        "--crf".into(),
+        args.quality.to_string().into(),
+        "--qscale".into(),
+        args.quality.to_string().into(),
+        "--chromakey".into(),
+        args.chromakey.clone().into(),
+        "--from".into(),
+        fmt_time(args.from_seconds).into(),
+        "--to".into(),
+        fmt_time(args.to_seconds).into(),
+    ];
+    for lap in &args.laps {
+        v.push("--lap".into());
+        v.push(lap.clone().into());
+    }
+    v.push("--progress-json".into());
+    v
+}
+
 /// Spawn the CLI. Returns immediately; progress events stream via `emit`.
 #[tauri::command]
 pub async fn start_export(app: AppHandle, args: ExportArgs) -> Result<(), String> {
     let mut cmd = Command::new(&args.cli_path);
-    cmd.arg("render")
-        .arg("-i")
-        .arg(&args.input)
-        .arg("-l")
-        .arg(&args.layout)
-        .arg("-o")
-        .arg(&args.output)
-        .arg("--codec")
-        .arg(&args.codec)
-        .arg("--crf")
-        .arg(args.quality.to_string())
-        .arg("--qscale")
-        .arg(args.quality.to_string())
-        .arg("--chromakey")
-        .arg(&args.chromakey)
-        .arg("--from")
-        .arg(fmt_time(args.from_seconds))
-        .arg("--to")
-        .arg(fmt_time(args.to_seconds))
-        .arg("--progress-json")
+    cmd.args(cli_args(&args))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
@@ -263,7 +279,55 @@ pub fn cancel_export(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_time;
+    use super::{cli_args, fmt_time, ExportArgs};
+    use std::ffi::OsString;
+
+    fn args(laps: &[&str]) -> ExportArgs {
+        ExportArgs {
+            cli_path: "cycling-overlay".into(),
+            input: "ride.fit".into(),
+            layout: "layout.json".into(),
+            output: "out.mov".into(),
+            codec: "h264".into(),
+            quality: 20,
+            chromakey: "#ff00ff".into(),
+            from_seconds: 0.0,
+            to_seconds: 10.0,
+            ffmpeg_path_override: None,
+            laps: laps.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn cli_args_without_laps_has_no_lap_flag() {
+        let a = cli_args(&args(&[]));
+        assert!(!a.contains(&OsString::from("--lap")));
+        assert_eq!(a[0], OsString::from("render"));
+        assert_eq!(a.last().unwrap(), &OsString::from("--progress-json"));
+    }
+
+    #[test]
+    fn cli_args_emits_one_lap_flag_per_spec_in_order() {
+        let url = "https://www.strava.com/activities/1/analysis/2/5";
+        let a = cli_args(&args(&["0-5", url]));
+        let pos: Vec<usize> = a
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == OsString::from("--lap"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pos.len(), 2);
+        assert_eq!(a[pos[0] + 1], OsString::from("0-5"));
+        assert_eq!(a[pos[1] + 1], OsString::from(url));
+        // Laps come after --to and before --progress-json.
+        let to = a.iter().position(|x| *x == OsString::from("--to")).unwrap();
+        assert!(pos[0] > to && pos[1] < a.len() - 1);
+        assert_eq!(&a[..2], &os(&["render", "-i"])[..]);
+    }
 
     #[test]
     fn whole_seconds_no_decimals() {
