@@ -1,6 +1,7 @@
 //! Clip inspection for the preview's Sync mode: ffprobe metadata and
 //! ffmpeg single-frame extraction.
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,13 +74,17 @@ pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo, String> {
     );
     // The real video stream: `codec_type == video` that is not cover art
     // (DJI clips carry a trailing mjpeg thumbnail; other containers put it
-    // first). Fall back to the first stream with a pix_fmt for older ffprobe
-    // builds that omit codec_type/disposition.
+    // first). Fall back to the first non-cover-art stream with a pix_fmt for
+    // older ffprobe builds that omit codec_type.
     let video = p
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("video") && s.disposition.attached_pic == 0)
-        .or_else(|| p.streams.iter().find(|s| s.pix_fmt.is_some()));
+        .or_else(|| {
+            p.streams
+                .iter()
+                .find(|s| s.pix_fmt.is_some() && s.disposition.attached_pic == 0)
+        });
     Ok(ClipInfo {
         duration_seconds,
         creation_time_utc,
@@ -130,12 +135,82 @@ pub fn probe_clip(
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let detail = match stderr.trim() {
-            "" => format!("exit status {}", out.status),
+            "" => out.status.to_string(),
             s => s.to_string(),
         };
         return Err(format!("ffprobe failed on {}: {}", path.display(), detail));
     }
     parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Build the ffmpeg argv that writes one PNG frame of `clip` at `t` to stdout.
+/// `accurate = false` puts `-ss` before `-i` (keyframe-fast, ±0.5 s); `true`
+/// puts it after (frame-exact, decodes from the previous keyframe).
+pub fn ffmpeg_frame_args(
+    clip: &Path,
+    t: f64,
+    downscale_width: Option<u32>,
+    accurate: bool,
+) -> Vec<String> {
+    let t = format!("{:.3}", t.max(0.0));
+    let mut a: Vec<String> = vec!["-v".into(), "error".into(), "-nostdin".into()];
+    if !accurate {
+        a.extend(["-ss".to_string(), t.clone()]);
+    }
+    a.extend(["-i".to_string(), clip.to_string_lossy().into_owned()]);
+    if accurate {
+        a.extend(["-ss".to_string(), t]);
+    }
+    a.extend(["-frames:v".to_string(), "1".to_string()]);
+    if let Some(w) = downscale_width {
+        a.extend(["-vf".to_string(), format!("scale={}:-2", w)]);
+    }
+    a.extend([
+        "-f".to_string(),
+        "image2pipe".to_string(),
+        "-c:v".to_string(),
+        "png".to_string(),
+        "-".to_string(),
+    ]);
+    a
+}
+
+/// Extract one frame as a `data:image/png;base64,…` URL.
+#[tauri::command]
+pub fn clip_frame(
+    path: PathBuf,
+    t_seconds: f64,
+    downscale_width: Option<u32>,
+    accurate: bool,
+    ffmpeg_path_override: Option<PathBuf>,
+) -> Result<String, String> {
+    let ffmpeg = resolve_tool("ffmpeg", ffmpeg_path_override.as_deref())?;
+    let out = Command::new(&ffmpeg)
+        .args(ffmpeg_frame_args(
+            &path,
+            t_seconds,
+            downscale_width,
+            accurate,
+        ))
+        .output()
+        .map_err(|e| format!("failed to run ffmpeg: {}", e))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr.trim();
+        let tail = if stderr.is_empty() {
+            out.status.to_string()
+        } else {
+            stderr.to_string()
+        };
+        return Err(format!(
+            "ffmpeg frame extraction failed at {:.3}s: {}",
+            t_seconds, tail
+        ));
+    }
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&out.stdout)
+    ))
 }
 
 #[cfg(test)]
@@ -280,5 +355,46 @@ mod tests {
         std::fs::File::create(&ffprobe).unwrap();
         assert_eq!(ffprobe_override_from(Some(&ffmpeg)), Some(ffprobe));
         assert_eq!(ffprobe_override_from(None), None);
+    }
+
+    #[test]
+    fn ffmpeg_args_fast_vs_accurate_seek() {
+        let clip = Path::new("c.mp4");
+        let fast = ffmpeg_frame_args(clip, 12.5, Some(800), false);
+        // Fast seek: -ss before -i.
+        let i_ss = fast.iter().position(|a| a == "-ss").unwrap();
+        let i_in = fast.iter().position(|a| a == "-i").unwrap();
+        assert!(i_ss < i_in, "{fast:?}");
+        assert!(fast.contains(&"scale=800:-2".to_string()));
+        let accurate = ffmpeg_frame_args(clip, 12.5, None, true);
+        let i_ss = accurate.iter().position(|a| a == "-ss").unwrap();
+        let i_in = accurate.iter().position(|a| a == "-i").unwrap();
+        assert!(i_ss > i_in, "{accurate:?}");
+        assert!(!accurate.iter().any(|a| a.starts_with("scale=")));
+        assert_eq!(accurate.last().unwrap(), "-"); // PNG to stdout
+        assert!(accurate.contains(&"12.500".to_string()));
+    }
+
+    #[test]
+    fn ffmpeg_args_clamp_negative_time() {
+        let a = ffmpeg_frame_args(Path::new("c.mp4"), -3.0, None, true);
+        assert!(a.contains(&"0.000".to_string()));
+    }
+
+    /// An audio file whose only "video" stream is embedded cover art has no
+    /// real video stream, even via the pix_fmt fallback.
+    #[test]
+    fn audio_with_cover_art_reports_no_video() {
+        let json = r#"{
+            "streams": [
+                {"codec_name": "aac", "codec_type": "audio", "disposition": {"attached_pic": 0}},
+                {"codec_name": "mjpeg", "codec_type": "video", "pix_fmt": "yuvj420p",
+                 "disposition": {"attached_pic": 1}}
+            ],
+            "format": {"duration": "1", "tags": {"creation_time": "2026-08-27T22:00:05Z"}}
+        }"#;
+        let c = parse_ffprobe_json(json).unwrap();
+        assert_eq!(c.video_codec, None);
+        assert_eq!(c.pix_fmt, None);
     }
 }

@@ -28,6 +28,7 @@ fn main() {
             binary::probe_ffmpeg,
             binary::probe_cli,
             clip::probe_clip,
+            clip::clip_frame,
             state::load_activity,
             state::load_layout,
             preview::preview_frame,
