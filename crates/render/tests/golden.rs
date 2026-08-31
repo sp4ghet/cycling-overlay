@@ -1,8 +1,9 @@
-use activity::{Activity, Sample};
+use activity::{Activity, Lap, Sample};
 use chrono::{TimeZone, Utc};
 use image::RgbaImage;
 use layout::{
-    Canvas, DistanceUnit, ElevationUnit, Layout, Rect, SpeedUnit, TempUnit, Theme, Units, Widget,
+    Canvas, DistanceUnit, ElevationUnit, Layout, ProfileRange, Rect, SpeedUnit, TempUnit, Theme,
+    Units, Widget,
 };
 use render::{render_frame, TextCtx};
 use std::path::Path;
@@ -47,6 +48,7 @@ fn readout_speed_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Readout {
             id: "speed".into(),
             metric: "speed".into(),
@@ -115,6 +117,7 @@ fn course_widget_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Course {
             id: "map".into(),
             rect: Rect {
@@ -178,6 +181,7 @@ fn elevation_profile_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::ElevationProfile {
             id: "elev".into(),
             rect: Rect {
@@ -186,6 +190,9 @@ fn elevation_profile_matches_golden() {
                 w: 460,
                 h: 80,
             },
+            show_altitude: false,
+            show_gradient: false,
+            range: ProfileRange::Full,
         }],
     };
 
@@ -263,6 +270,7 @@ fn meter_speed_fill_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Meter {
             id: "spd".into(),
             metric: "speed".into(),
@@ -344,6 +352,7 @@ fn meter_power_vertical_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Meter {
             id: "pwr".into(),
             metric: "power".into(),
@@ -425,6 +434,7 @@ fn meter_cadence_needle_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Meter {
             id: "cad".into(),
             metric: "cadence".into(),
@@ -509,6 +519,7 @@ fn meter_hr_arrow_vertical_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Meter {
             id: "hr".into(),
             metric: "heart_rate".into(),
@@ -593,6 +604,7 @@ fn gauge_speed_fill_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Gauge {
             id: "spd_g".into(),
             metric: "speed".into(),
@@ -675,6 +687,7 @@ fn gauge_speed_classic_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Gauge {
             id: "spd".into(),
             metric: "speed".into(),
@@ -760,6 +773,7 @@ fn gauge_power_arrow_matches_golden() {
             shadow: None,
         },
         rider: None,
+        timezone: None,
         widgets: vec![Widget::Gauge {
             id: "pwr".into(),
             metric: "power".into(),
@@ -811,6 +825,169 @@ fn gauge_power_arrow_matches_golden() {
     .unwrap();
 
     assert_golden(&pix, "gauge_power_arrow.png");
+}
+
+#[test]
+fn elevation_profile_labels_match_golden() {
+    let layout = Layout {
+        version: 1,
+        canvas: Canvas {
+            width: 500,
+            height: 120,
+            fps: 30,
+        },
+        units: Units {
+            speed: SpeedUnit::Kmh,
+            distance: DistanceUnit::Km,
+            elevation: ElevationUnit::M,
+            temp: TempUnit::C,
+        },
+        theme: Theme {
+            font: "Inter".into(),
+            fg: "#ffffff".into(),
+            accent: "#ffcc00".into(),
+            shadow: None,
+        },
+        rider: None,
+        timezone: None,
+        widgets: vec![Widget::ElevationProfile {
+            id: "elev".into(),
+            rect: Rect {
+                x: 20,
+                y: 20,
+                w: 460,
+                h: 80,
+            },
+            show_altitude: true,
+            show_gradient: true,
+            range: ProfileRange::Full,
+        }],
+    };
+
+    // Same triangle as `elev_mid`, but the marker sits mid-climb (t=5: 50 m,
+    // +20 % gradient) so both labels carry real values.
+    let mut samples: Vec<Sample> = Vec::new();
+    for i in 0..=20 {
+        let d = i as f64 * 50.0;
+        let a = if i <= 10 {
+            i as f32 * 10.0
+        } else {
+            (20 - i) as f32 * 10.0
+        };
+        samples.push(Sample {
+            t: Duration::from_secs(i as u64),
+            lat: 0.0,
+            lon: 0.0,
+            altitude_m: Some(a),
+            speed_mps: None,
+            heart_rate_bpm: None,
+            cadence_rpm: None,
+            power_w: None,
+            distance_m: Some(d),
+            elev_gain_cum_m: None,
+            gradient_pct: None,
+        });
+    }
+    let mut activity = Activity::from_samples(Utc.timestamp_opt(0, 0).unwrap(), samples);
+    activity.fill_gradient(100.0);
+
+    let mut ctx = TextCtx::new();
+    let mut pix = Pixmap::new(500, 120).unwrap();
+    render_frame(
+        &layout,
+        &activity,
+        Duration::from_secs(5),
+        &mut ctx,
+        &mut pix,
+        tiny_skia::Color::TRANSPARENT,
+    )
+    .unwrap();
+
+    assert_golden(&pix, "elev_mid_labels.png");
+}
+
+#[test]
+fn elevation_profile_lap_matches_golden() {
+    let layout = Layout {
+        version: 1,
+        canvas: Canvas {
+            width: 500,
+            height: 120,
+            fps: 30,
+        },
+        units: Units {
+            speed: SpeedUnit::Kmh,
+            distance: DistanceUnit::Km,
+            elevation: ElevationUnit::M,
+            temp: TempUnit::C,
+        },
+        theme: Theme {
+            font: "Inter".into(),
+            fg: "#ffffff".into(),
+            accent: "#ffcc00".into(),
+            shadow: None,
+        },
+        rider: None,
+        timezone: None,
+        widgets: vec![Widget::ElevationProfile {
+            id: "elev".into(),
+            rect: Rect {
+                x: 20,
+                y: 20,
+                w: 460,
+                h: 80,
+            },
+            show_altitude: true,
+            show_gradient: true,
+            range: ProfileRange::Lap,
+        }],
+    };
+
+    // Same triangle as `elev_mid`, with a lap over the descent (t = 10..20).
+    // At t = 15 the widget shows only the descent: a straight line from the
+    // 100 m peak down to 0 m, marker half-way, labels 50 m / -20.0 %.
+    let mut samples: Vec<Sample> = Vec::new();
+    for i in 0..=20 {
+        let d = i as f64 * 50.0;
+        let a = if i <= 10 {
+            i as f32 * 10.0
+        } else {
+            (20 - i) as f32 * 10.0
+        };
+        samples.push(Sample {
+            t: Duration::from_secs(i as u64),
+            lat: 0.0,
+            lon: 0.0,
+            altitude_m: Some(a),
+            speed_mps: None,
+            heart_rate_bpm: None,
+            cadence_rpm: None,
+            power_w: None,
+            distance_m: Some(d),
+            elev_gain_cum_m: None,
+            gradient_pct: None,
+        });
+    }
+    let mut activity = Activity::from_samples(Utc.timestamp_opt(0, 0).unwrap(), samples);
+    activity.fill_gradient(100.0);
+    activity.laps = vec![Lap {
+        start: Duration::from_secs(10),
+        end: Duration::from_secs(20),
+    }];
+
+    let mut ctx = TextCtx::new();
+    let mut pix = Pixmap::new(500, 120).unwrap();
+    render_frame(
+        &layout,
+        &activity,
+        Duration::from_secs(15),
+        &mut ctx,
+        &mut pix,
+        tiny_skia::Color::TRANSPARENT,
+    )
+    .unwrap();
+
+    assert_golden(&pix, "elev_lap.png");
 }
 
 fn assert_golden(pix: &Pixmap, name: &str) {

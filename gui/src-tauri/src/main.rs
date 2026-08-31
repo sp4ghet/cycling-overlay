@@ -3,6 +3,7 @@
 mod binary;
 mod clip;
 mod export;
+mod laps;
 mod preview;
 mod progress;
 mod session;
@@ -31,6 +32,7 @@ fn main() {
             clip::clip_frame,
             state::load_activity,
             state::load_layout,
+            state::set_laps,
             preview::preview_frame,
             watcher::watch_layout,
             watcher::unwatch_layout,

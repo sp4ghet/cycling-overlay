@@ -7,3 +7,5 @@ gui/build/*
 # Developer-local fixtures and wrapper scripts: do not track.
 examples/ride.fit
 run.ps1
+batch.ps1
+example/

@@ -21,6 +21,9 @@ pub struct SessionState {
     pub sync_clip_path: Option<PathBuf>,
     /// Camera clock offset in seconds, i.e. the value for `batch --clock-offset`.
     pub clock_offset_seconds: f64,
+    /// Lap specs exactly as typed: `FROM-TO` or a Strava analysis URL.
+    /// Resolved against the loaded activity, never stored resolved.
+    pub laps: Vec<String>,
 }
 
 impl Default for SessionState {
@@ -38,6 +41,7 @@ impl Default for SessionState {
             ffmpeg_path_override: None,
             sync_clip_path: None,
             clock_offset_seconds: 0.0,
+            laps: Vec::new(),
         }
     }
 }
@@ -93,6 +97,20 @@ mod tests {
         let s = load_from_str(r#"{"codec":"h264_nvenc"}"#).unwrap();
         assert_eq!(s.codec, "h264_nvenc");
         assert_eq!(s.quality, 20);
+    }
+
+    #[test]
+    fn laps_default_empty_and_round_trip() {
+        let s = load_from_str(r#"{"codec":"h264"}"#).unwrap();
+        assert!(s.laps.is_empty());
+
+        let mut with = s.clone();
+        with.laps = vec![
+            "0-5".into(),
+            "https://www.strava.com/activities/1/analysis/2/5".into(),
+        ];
+        let back = load_from_str(&to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.laps, with.laps);
     }
 
     #[test]

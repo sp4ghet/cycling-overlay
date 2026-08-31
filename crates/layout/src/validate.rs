@@ -116,6 +116,7 @@ mod tests {
             units: minimal_units(),
             theme: minimal_theme(),
             rider: None,
+            timezone: None,
             widgets,
         }
     }

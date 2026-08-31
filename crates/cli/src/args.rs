@@ -100,6 +100,14 @@ pub struct CommonRenderOpts {
     /// drawn progress bar. Used by the GUI to stream progress.
     #[arg(long, default_value_t = false)]
     pub progress_json: bool,
+
+    /// Define a lap: FROM-TO as offsets from activity start (HH:MM:SS,
+    /// MM:SS, or seconds), e.g. `--lap 0:42:00-1:05:30`, or a Strava
+    /// analysis URL (`.../activities/<id>/analysis/<start>/<end>`, as shown
+    /// after selecting a range on Strava). Repeatable. Used by widgets with
+    /// `"range": "lap"`. Any --lap replaces the laps recorded in the file.
+    #[arg(long = "lap", value_name = "FROM-TO", value_parser = parse_lap_spec)]
+    pub laps: Vec<activity::LapSpec>,
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -155,62 +163,12 @@ pub fn parse_clock_offset(s: &str) -> Result<f64, String> {
     Ok(v)
 }
 
-/// Parse time specs like:
-///   - "01:23:45" -> 1h23m45s
-///   - "02:30" -> 2m30s
-///   - "90" -> 90s
-///
-/// ISO timestamps like "2024-06-01T06:00:10Z" are NOT handled here -- they
-/// need the activity start_time to be resolved, which is a higher-level concern.
-/// For v1, only the three HMS forms are supported via the CLI; a future task
-/// can add ISO via a different arg.
-pub fn parse_time_spec(s: &str) -> Result<Duration, String> {
-    let parts: Vec<&str> = s.split(':').collect();
-    match parts.len() {
-        1 => {
-            let secs: f64 = parts[0]
-                .parse()
-                .map_err(|e: std::num::ParseFloatError| format!("invalid seconds: {}", e))?;
-            if secs < 0.0 || !secs.is_finite() {
-                return Err(format!("seconds out of range: {}", secs));
-            }
-            Ok(Duration::from_secs_f64(secs))
-        }
-        2 => {
-            let m: u64 = parts[0]
-                .parse()
-                .map_err(|e: std::num::ParseIntError| format!("invalid minutes: {}", e))?;
-            let s: f64 = parts[1]
-                .parse()
-                .map_err(|e: std::num::ParseFloatError| format!("invalid seconds: {}", e))?;
-            if s < 0.0 || s >= 60.0 || !s.is_finite() {
-                return Err(format!("seconds out of range: {}", s));
-            }
-            Ok(Duration::from_secs_f64(m as f64 * 60.0 + s))
-        }
-        3 => {
-            let h: u64 = parts[0]
-                .parse()
-                .map_err(|e: std::num::ParseIntError| format!("invalid hours: {}", e))?;
-            let m: u64 = parts[1]
-                .parse()
-                .map_err(|e: std::num::ParseIntError| format!("invalid minutes: {}", e))?;
-            let sec: f64 = parts[2]
-                .parse()
-                .map_err(|e: std::num::ParseFloatError| format!("invalid seconds: {}", e))?;
-            if m >= 60 {
-                return Err(format!("minutes out of range: {}", m));
-            }
-            if sec < 0.0 || sec >= 60.0 || !sec.is_finite() {
-                return Err(format!("seconds out of range: {}", sec));
-            }
-            Ok(Duration::from_secs_f64(
-                h as f64 * 3600.0 + m as f64 * 60.0 + sec,
-            ))
-        }
-        _ => Err(format!("expected HH:MM:SS, MM:SS, or seconds; got '{}'", s)),
-    }
+/// Parse `--lap`: `FROM-TO` or a Strava analysis URL (see `activity::LapSpec`).
+pub fn parse_lap_spec(s: &str) -> Result<activity::LapSpec, String> {
+    activity::LapSpec::parse(s).map_err(|e| e.to_string())
 }
+
+pub use activity::parse_time_spec;
 
 fn parse_time_spec_cli(s: &str) -> Result<Duration, String> {
     parse_time_spec(s)
@@ -299,5 +257,43 @@ mod tests {
     fn clock_offset_rejects_nan_and_huge() {
         assert!(parse_clock_offset("nan").is_err());
         assert!(parse_clock_offset("1e300").is_err());
+    }
+
+    fn lap(start: u64, end: u64) -> activity::Lap {
+        activity::Lap {
+            start: Duration::from_secs(start),
+            end: Duration::from_secs(end),
+        }
+    }
+
+    #[test]
+    fn lap_spec_accepts_every_time_spec_form() {
+        assert_eq!(
+            parse_lap_spec("0:42:00-1:05:30").unwrap(),
+            activity::LapSpec::Time(lap(2520, 3930))
+        );
+        assert_eq!(
+            parse_lap_spec("42:00-65:30").unwrap(),
+            activity::LapSpec::Time(lap(2520, 3930))
+        );
+        assert_eq!(
+            parse_lap_spec("10-20").unwrap(),
+            activity::LapSpec::Time(lap(10, 20))
+        );
+        assert_eq!(
+            parse_lap_spec("10-1:00").unwrap(),
+            activity::LapSpec::Time(lap(10, 60))
+        );
+    }
+
+    #[test]
+    fn lap_spec_rejects_empty_reversed_and_malformed() {
+        assert!(parse_lap_spec("20-10").is_err());
+        assert!(parse_lap_spec("10-10").is_err());
+        assert!(parse_lap_spec("10").is_err());
+        assert!(parse_lap_spec("-10").is_err());
+        assert!(parse_lap_spec("10-").is_err());
+        assert!(parse_lap_spec("a-b").is_err());
+        assert!(parse_lap_spec("").is_err());
     }
 }

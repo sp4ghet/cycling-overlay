@@ -11,6 +11,16 @@ export interface SessionState {
   ffmpeg_path_override: string | null;
   sync_clip_path: string | null;
   clock_offset_seconds: number;
+  /** Lap specs as typed: `FROM-TO` or a Strava analysis URL. */
+  laps: string[];
+}
+
+/** A lap as resolved by the backend against the loaded activity. */
+export interface LapInfo {
+  spec: string;
+  kind: "time" | "strava" | "file";
+  start_seconds: number;
+  end_seconds: number;
 }
 
 export interface ActivityInfo {
@@ -56,6 +66,7 @@ export interface ExportArgs {
   from_seconds: number;
   to_seconds: number;
   ffmpeg_path_override: string | null;
+  laps: string[];
 }
 
 export interface ClipInfo {

@@ -16,10 +16,26 @@ pub struct Sample {
     pub gradient_pct: Option<f32>, // percent slope (vertical/horizontal × 100)
 }
 
+/// A lap: a half-open `[start, end)` range in the same wall-clock sample
+/// time as `Sample::t`. Comes from FIT `Lap` messages or `--lap` on the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lap {
+    pub start: Duration,
+    pub end: Duration,
+}
+
+impl Lap {
+    pub fn contains(&self, t: Duration) -> bool {
+        self.start <= t && t < self.end
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     pub start_time: DateTime<Utc>,
     pub samples: Vec<Sample>,
+    /// Laps in no particular order; empty when the source has none.
+    pub laps: Vec<Lap>,
 }
 
 impl Activity {
@@ -27,7 +43,14 @@ impl Activity {
         Self {
             start_time,
             samples,
+            laps: Vec::new(),
         }
+    }
+
+    /// The lap containing `t`, if any. Linear scan: rides have a handful of
+    /// laps, so this is cheaper than maintaining a sorted invariant.
+    pub fn lap_at(&self, t: Duration) -> Option<&Lap> {
+        self.laps.iter().find(|l| l.contains(t))
     }
 
     pub fn duration(&self) -> Duration {
@@ -956,5 +979,40 @@ mod tests {
         a.fill_elev_gain(3.0);
         let total = a.samples.last().unwrap().elev_gain_cum_m.unwrap();
         assert!((total - 100.0).abs() < 1.0, "got {}", total);
+    }
+
+    fn lap(start: u64, end: u64) -> Lap {
+        Lap {
+            start: Duration::from_secs(start),
+            end: Duration::from_secs(end),
+        }
+    }
+
+    #[test]
+    fn from_samples_has_no_laps() {
+        let a = Activity::from_samples(Utc.timestamp_opt(0, 0).unwrap(), vec![]);
+        assert!(a.laps.is_empty());
+        assert_eq!(a.lap_at(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn lap_at_uses_half_open_ranges() {
+        let mut a = Activity::from_samples(Utc.timestamp_opt(0, 0).unwrap(), vec![]);
+        a.laps = vec![lap(0, 10), lap(10, 20)];
+        assert_eq!(a.lap_at(Duration::ZERO), Some(&lap(0, 10)));
+        assert_eq!(a.lap_at(Duration::from_millis(9_999)), Some(&lap(0, 10)));
+        assert_eq!(a.lap_at(Duration::from_secs(10)), Some(&lap(10, 20)));
+        assert_eq!(a.lap_at(Duration::from_secs(20)), None);
+        assert_eq!(a.lap_at(Duration::from_secs(25)), None);
+    }
+
+    #[test]
+    fn lap_at_finds_lap_in_a_gap_free_of_ordering() {
+        // Laps need not be sorted; the containing one is found either way.
+        let mut a = Activity::from_samples(Utc.timestamp_opt(0, 0).unwrap(), vec![]);
+        a.laps = vec![lap(30, 40), lap(5, 10)];
+        assert_eq!(a.lap_at(Duration::from_secs(7)), Some(&lap(5, 10)));
+        assert_eq!(a.lap_at(Duration::from_secs(20)), None);
+        assert_eq!(a.lap_at(Duration::from_secs(35)), Some(&lap(30, 40)));
     }
 }

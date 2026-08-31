@@ -4,6 +4,7 @@ import type {
   SessionState,
   ActivityInfo,
   LayoutInfo,
+  LapInfo,
   ProgressPayload,
   LogPayload,
   DonePayload,
@@ -21,6 +22,7 @@ export const probeCli = (overridePath?: string) =>
 
 export const loadActivity = (path: string) => invoke<ActivityInfo>("load_activity", { path });
 export const loadLayout = (path: string) => invoke<LayoutInfo>("load_layout", { path });
+export const setLaps = (specs: string[]) => invoke<LapInfo[]>("set_laps", { specs });
 
 export const previewFrame = (tSeconds: number, downscaleWidth?: number) =>
   invoke<string>("preview_frame", {

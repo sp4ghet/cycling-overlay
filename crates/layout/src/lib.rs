@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+mod timezone;
 mod validate;
+pub use timezone::UtcOffset;
 pub use validate::{MetricCatalog, ValidationError, Warning};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -11,6 +13,10 @@ pub struct Layout {
     pub theme: Theme,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rider: Option<Rider>,
+    /// Fixed UTC offset for the `time_of_day` metric (e.g. `"+09:00"`).
+    /// When absent, the rendering machine's local timezone is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<UtcOffset>,
     pub widgets: Vec<Widget>,
 }
 
@@ -113,6 +119,18 @@ pub struct Indicator {
     pub fill_under: bool,
 }
 
+/// Which part of the ride an `elevation_profile` draws.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileRange {
+    /// The whole activity.
+    #[default]
+    Full,
+    /// Only the lap containing the current time; the whole activity when
+    /// the current time is outside every lap.
+    Lap,
+}
+
 fn default_show_numbers() -> bool {
     true
 }
@@ -173,9 +191,18 @@ pub enum Widget {
         line_width: f32,
         dot_radius: f32,
     },
+    /// Altitude-vs-distance trace with a progress marker. `show_altitude` /
+    /// `show_gradient` add the current values as text beside the marker.
+    /// `range` selects the whole ride or just the current lap.
     ElevationProfile {
         id: String,
         rect: Rect,
+        #[serde(default)]
+        show_altitude: bool,
+        #[serde(default)]
+        show_gradient: bool,
+        #[serde(default)]
+        range: ProfileRange,
     },
     /// Horizontal progress bar for a continuous cumulative metric.
     ///
@@ -410,5 +437,75 @@ mod tests {
             }
             _ => panic!("expected Gauge"),
         }
+    }
+
+    #[test]
+    fn elevation_profile_label_flags_default_false_and_parse() {
+        let bare: Widget = serde_json::from_str(
+            r#"{ "type": "elevation_profile", "id": "e", "rect": { "x": 0, "y": 0, "w": 10, "h": 10 } }"#,
+        )
+        .unwrap();
+        match bare {
+            Widget::ElevationProfile {
+                show_altitude,
+                show_gradient,
+                ..
+            } => {
+                assert!(!show_altitude);
+                assert!(!show_gradient);
+            }
+            other => panic!("unexpected widget {other:?}"),
+        }
+
+        let flagged: Widget = serde_json::from_str(
+            r#"{ "type": "elevation_profile", "id": "e", "rect": { "x": 0, "y": 0, "w": 10, "h": 10 },
+                 "show_altitude": true, "show_gradient": true }"#,
+        )
+        .unwrap();
+        match flagged {
+            Widget::ElevationProfile {
+                show_altitude,
+                show_gradient,
+                ..
+            } => {
+                assert!(show_altitude);
+                assert!(show_gradient);
+            }
+            other => panic!("unexpected widget {other:?}"),
+        }
+    }
+
+    #[test]
+    fn elevation_profile_range_defaults_to_full_and_parses_lap() {
+        let bare: Widget = serde_json::from_str(
+            r#"{ "type": "elevation_profile", "id": "e", "rect": { "x": 0, "y": 0, "w": 10, "h": 10 } }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            bare,
+            Widget::ElevationProfile {
+                range: ProfileRange::Full,
+                ..
+            }
+        ));
+
+        let lap: Widget = serde_json::from_str(
+            r#"{ "type": "elevation_profile", "id": "e", "rect": { "x": 0, "y": 0, "w": 10, "h": 10 },
+                 "range": "lap" }"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            lap,
+            Widget::ElevationProfile {
+                range: ProfileRange::Lap,
+                ..
+            }
+        ));
+
+        assert!(serde_json::from_str::<Widget>(
+            r#"{ "type": "elevation_profile", "id": "e", "rect": { "x": 0, "y": 0, "w": 10, "h": 10 },
+                 "range": "segment" }"#,
+        )
+        .is_err());
     }
 }

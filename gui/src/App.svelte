@@ -22,6 +22,7 @@
     onLayoutError,
   } from "./lib/tauri";
   import { requestPreview, DRAG_WIDTH } from "./lib/preview-dispatcher";
+  import { syncLaps } from "./lib/laps";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
   import {
@@ -73,6 +74,9 @@
       try {
         const info = await loadActivity(s.input_path);
         activityInfo.set(info);
+        // Resolve the persisted lap specs against the restored file so the
+        // preview and the Laps panel reflect them; errors show in the panel.
+        await syncLaps(s.laps ?? []);
       } catch (e) {
         restoreErrors.push(`activity ${s.input_path} (${e})`);
         // The clip is meaningless without the activity it maps onto.
