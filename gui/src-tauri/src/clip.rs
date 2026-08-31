@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::binary;
+use crate::binary::{self, tool_name};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ClipInfo {
@@ -25,7 +25,15 @@ struct Probe {
 #[derive(Deserialize)]
 struct ProbeStream {
     codec_name: Option<String>,
+    codec_type: Option<String>,
     pix_fmt: Option<String>,
+    #[serde(default)]
+    disposition: ProbeDisposition,
+}
+#[derive(Deserialize, Default)]
+struct ProbeDisposition {
+    #[serde(default)]
+    attached_pic: u8,
 }
 #[derive(Deserialize)]
 struct ProbeFormat {
@@ -44,7 +52,7 @@ pub fn fmt_utc(t: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 /// Parse the JSON from
-/// `ffprobe -v error -print_format json -show_entries format=duration:format_tags=creation_time:stream=codec_name,pix_fmt`.
+/// `ffprobe -v error -print_format json -show_entries format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic`.
 pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo, String> {
     let p: Probe = serde_json::from_str(json).map_err(|e| format!("ffprobe JSON: {}", e))?;
     let dur_str = p.format.duration.ok_or("ffprobe reported no duration")?;
@@ -63,22 +71,21 @@ pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo, String> {
             .map_err(|e| format!("unparseable creation_time '{}': {}", ct, e))?
             .with_timezone(&chrono::Utc),
     );
-    // First stream with a pix_fmt is the video stream.
-    let video = p.streams.iter().find(|s| s.pix_fmt.is_some());
+    // The real video stream: `codec_type == video` that is not cover art
+    // (DJI clips carry a trailing mjpeg thumbnail; other containers put it
+    // first). Fall back to the first stream with a pix_fmt for older ffprobe
+    // builds that omit codec_type/disposition.
+    let video = p
+        .streams
+        .iter()
+        .find(|s| s.codec_type.as_deref() == Some("video") && s.disposition.attached_pic == 0)
+        .or_else(|| p.streams.iter().find(|s| s.pix_fmt.is_some()));
     Ok(ClipInfo {
         duration_seconds,
         creation_time_utc,
         video_codec: video.and_then(|s| s.codec_name.clone()),
         pix_fmt: video.and_then(|s| s.pix_fmt.clone()),
     })
-}
-
-pub fn tool_name(base: &str) -> String {
-    if cfg!(windows) {
-        format!("{}.exe", base)
-    } else {
-        base.to_string()
-    }
 }
 
 /// The GUI stores an override *for ffmpeg*; ffprobe is assumed to live next
@@ -115,17 +122,18 @@ pub fn probe_clip(
             "-print_format",
             "json",
             "-show_entries",
-            "format=duration:format_tags=creation_time:stream=codec_name,pix_fmt",
+            "format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic",
         ])
         .arg(&path)
         .output()
         .map_err(|e| format!("failed to run ffprobe: {}", e))?;
     if !out.status.success() {
-        return Err(format!(
-            "ffprobe failed on {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = match stderr.trim() {
+            "" => format!("exit status {}", out.status),
+            s => s.to_string(),
+        };
+        return Err(format!("ffprobe failed on {}: {}", path.display(), detail));
     }
     parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))
 }
@@ -134,16 +142,70 @@ pub fn probe_clip(
 mod tests {
     use super::*;
 
-    /// Captured from a DJI Osmo Action 4 clip.
+    /// Verbatim `ffprobe` output (whitespace aside) for a DJI Osmo Action 4
+    /// clip, using the exact `-show_entries` that `probe_clip` passes.
+    /// Note the trailing `mjpeg` cover-art stream and the empty data streams.
     const OSMO: &str = r#"{
-      "streams": [
-        {"codec_name": "hevc", "pix_fmt": "yuv420p10le"},
-        {"codec_name": "aac"}
-      ],
-      "format": {
-        "duration": "37.954583",
-        "tags": {"creation_time": "2026-08-27T22:00:05.000000Z"}
-      }
+        "programs": [
+
+        ],
+        "stream_groups": [
+
+        ],
+        "streams": [
+            {
+                "codec_name": "hevc",
+                "codec_type": "video",
+                "pix_fmt": "yuv420p10le",
+                "disposition": {
+                    "attached_pic": 0
+                },
+                "side_data_list": [
+                    {
+
+                    }
+                ]
+            },
+            {
+                "codec_name": "aac",
+                "codec_type": "audio",
+                "disposition": {
+                    "attached_pic": 0
+                }
+            },
+            {
+                "codec_type": "data",
+                "disposition": {
+                    "attached_pic": 0
+                }
+            },
+            {
+                "codec_type": "data",
+                "disposition": {
+                    "attached_pic": 0
+                }
+            },
+            {
+                "codec_type": "data",
+                "disposition": {
+                    "attached_pic": 0
+                }
+            },
+            {
+                "codec_name": "mjpeg",
+                "codec_type": "video",
+                "pix_fmt": "yuvj420p",
+                "disposition": {
+                    "attached_pic": 1
+                }
+            }
+        ],
+        "format": {
+            "duration": "37.954583",
+            "tags": {
+                "creation_time": "2026-08-27T22:00:05.000000Z"
+            }
+        }
     }"#;
 
     #[test]
@@ -153,6 +215,40 @@ mod tests {
         assert_eq!(c.creation_time_utc, "2026-08-27T22:00:05.000Z");
         assert_eq!(c.video_codec.as_deref(), Some("hevc"));
         assert_eq!(c.pix_fmt.as_deref(), Some("yuv420p10le"));
+    }
+
+    /// Some containers put the cover art *before* the real video stream.
+    #[test]
+    fn attached_pic_first_is_skipped() {
+        let json = r#"{
+            "streams": [
+                {"codec_name": "mjpeg", "codec_type": "video", "pix_fmt": "yuvj420p",
+                 "disposition": {"attached_pic": 1}},
+                {"codec_name": "aac", "codec_type": "audio", "disposition": {"attached_pic": 0}},
+                {"codec_name": "hevc", "codec_type": "video", "pix_fmt": "yuv420p10le",
+                 "disposition": {"attached_pic": 0}}
+            ],
+            "format": {"duration": "1", "tags": {"creation_time": "2026-08-27T22:00:05Z"}}
+        }"#;
+        let c = parse_ffprobe_json(json).unwrap();
+        assert_eq!(c.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(c.pix_fmt.as_deref(), Some("yuv420p10le"));
+    }
+
+    /// Older ffprobe builds may omit `codec_type`/`disposition`; fall back to
+    /// the first stream that has a `pix_fmt`.
+    #[test]
+    fn falls_back_to_first_pix_fmt_stream_without_disposition() {
+        let json = r#"{
+            "streams": [
+                {"codec_name": "aac"},
+                {"codec_name": "h264", "pix_fmt": "yuv420p"}
+            ],
+            "format": {"duration": "1", "tags": {"creation_time": "2026-08-27T22:00:05Z"}}
+        }"#;
+        let c = parse_ffprobe_json(json).unwrap();
+        assert_eq!(c.video_codec.as_deref(), Some("h264"));
+        assert_eq!(c.pix_fmt.as_deref(), Some("yuv420p"));
     }
 
     #[test]

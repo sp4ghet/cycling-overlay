@@ -1,6 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Platform executable name for a tool: `ffmpeg` -> `ffmpeg.exe` on Windows.
+pub fn tool_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{}.exe", base)
+    } else {
+        base.to_string()
+    }
+}
+
 pub fn sibling_of(exe_path: &Path, binary_name: &str) -> Option<PathBuf> {
     let candidate = exe_path.parent()?.join(binary_name);
     if candidate.exists() {
@@ -34,14 +43,10 @@ pub fn resolve(
 #[tauri::command]
 pub fn probe_ffmpeg(override_path: Option<PathBuf>) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let binary_name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let path = resolve(override_path.as_deref(), &exe, binary_name).ok_or_else(|| {
+    let binary_name = tool_name("ffmpeg");
+    let path = resolve(override_path.as_deref(), &exe, &binary_name).ok_or_else(|| {
         format!(
-            "{} not found (checked sibling, PATH, override)",
+            "{} not found (checked override, sibling, PATH)",
             binary_name
         )
     })?;
@@ -58,12 +63,8 @@ pub fn probe_ffmpeg(override_path: Option<PathBuf>) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn probe_cli(override_path: Option<PathBuf>) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let binary_name = if cfg!(windows) {
-        "cycling-overlay.exe"
-    } else {
-        "cycling-overlay"
-    };
-    resolve(override_path.as_deref(), &exe, binary_name)
+    let binary_name = tool_name("cycling-overlay");
+    resolve(override_path.as_deref(), &exe, &binary_name)
         .ok_or_else(|| format!("{} not found", binary_name))
 }
 
@@ -71,6 +72,16 @@ pub fn probe_cli(override_path: Option<PathBuf>) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::fs::File;
+
+    #[test]
+    fn tool_name_adds_exe_only_on_windows() {
+        let expected = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        assert_eq!(tool_name("ffmpeg"), expected);
+    }
 
     #[test]
     fn sibling_finds_exe() {
