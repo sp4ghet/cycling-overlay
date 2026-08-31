@@ -36,3 +36,12 @@ export const syncActivityT: Readable<number> = derived(
         )
       : NaN,
 );
+
+/** True while sync playback is running (video playing + overlay canvas live). */
+export const playing: Writable<boolean> = writable(false);
+/** A–B loop marks in clip seconds; null = unset. */
+export const loopA: Writable<number | null> = writable(null);
+export const loopB: Writable<number | null> = writable(null);
+export const loopOn: Writable<boolean> = writable(false);
+/** Seconds of overlay frames buffered ahead of the playhead. */
+export const bufferedAhead: Writable<number> = writable(0);

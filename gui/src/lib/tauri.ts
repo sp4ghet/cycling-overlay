@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   SessionState,
@@ -9,6 +9,7 @@ import type {
   DonePayload,
   ExportArgs,
   ClipInfo,
+  StreamHandle,
 } from "./types";
 
 export const sessionLoad = () => invoke<SessionState>("session_load");
@@ -40,6 +41,21 @@ export const clipFrame = (
 
 export const watchLayout = (path: string) => invoke<void>("watch_layout", { path });
 export const unwatchLayout = () => invoke<void>("unwatch_layout");
+
+/**
+ * Start streaming overlay frames over `channel` for `[fromSeconds, toSeconds]`.
+ * Resolves to the stream id + the clamped range (key frames off its `from_seconds`).
+ */
+export const startOverlayStream = (
+  channel: Channel<ArrayBuffer>,
+  fromSeconds: number,
+  toSeconds: number,
+  fps: number,
+  width: number,
+) => invoke<StreamHandle>("start_overlay_stream", { channel, fromSeconds, toSeconds, fps, width });
+/** Cancel the stream with `streamId`; a stale id is a no-op. */
+export const stopOverlayStream = (streamId: number) =>
+  invoke<void>("stop_overlay_stream", { streamId });
 
 export const startExport = (args: ExportArgs) => invoke<void>("start_export", { args });
 export const cancelExport = () => invoke<void>("cancel_export");

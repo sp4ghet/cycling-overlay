@@ -88,6 +88,9 @@ export interface FrameMsg {
  * UTF-8 error message as the payload; anything else is a PNG frame.
  */
 export function decodeFrameMsg(data: ArrayBuffer): FrameMsg {
+  if (data.byteLength < 8) {
+    return { streamId: 0, frameIndex: 0, png: null, done: true, error: "short message" };
+  }
   const dv = new DataView(data);
   const streamId = dv.getUint32(0, true);
   const frameIndex = dv.getUint32(4, true);

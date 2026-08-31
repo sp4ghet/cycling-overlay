@@ -66,3 +66,10 @@ export interface ClipInfo {
   video_codec: string | null;
   pix_fmt: string | null;
 }
+
+/** Returned by start_overlay_stream: stream id + the clamped render range. */
+export interface StreamHandle {
+  id: number;
+  from_seconds: number;
+  to_seconds: number;
+}

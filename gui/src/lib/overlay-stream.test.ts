@@ -35,6 +35,35 @@ describe("FrameBuffer", () => {
     expect(b.coverageAhead(6.5)).toBeCloseTo(0.5, 5);
     expect(b.coverageAhead(8.0)).toBe(0);
   });
+
+  it("replacing a key fires onEvict for the old frame", () => {
+    const b = buf();
+    const evicted: string[] = [];
+    b.onEvict = (v) => evicted.push(v);
+    b.insert(100, "old");
+    b.insert(100, "new");
+    expect(evicted).toEqual(["old"]);
+    expect(b.frameFor(5.0)).toBe("new");
+    expect(b.size).toBe(1);
+  });
+
+  it("clear() evicts every stored frame", () => {
+    const b = buf();
+    const evicted: string[] = [];
+    b.onEvict = (v) => evicted.push(v);
+    b.insert(100, "A");
+    b.insert(101, "B");
+    b.clear();
+    expect(evicted.sort()).toEqual(["A", "B"]);
+    expect(b.size).toBe(0);
+    expect(b.frameFor(5.0)).toBeNull();
+  });
+
+  it("coverageAhead with a fractional playhead measures to the frame edge", () => {
+    const b = buf(); // 20 fps
+    b.insert(100, "A"); // t 5.0s, frame period through 5.05s
+    expect(b.coverageAhead(5.02)).toBeCloseTo(0.03, 5);
+  });
 });
 
 describe("planRequest", () => {
@@ -97,5 +126,16 @@ describe("decodeFrameMsg", () => {
     expect(m.done).toBe(true);
     expect(m.png).toBeNull();
     expect(m.error).toBe("stream failed");
+  });
+
+  it("treats a short message (< 8 bytes) as a terminal error", () => {
+    const m = decodeFrameMsg(new Uint8Array([1, 2, 3]).buffer);
+    expect(m).toEqual({
+      streamId: 0,
+      frameIndex: 0,
+      png: null,
+      done: true,
+      error: "short message",
+    });
   });
 });
