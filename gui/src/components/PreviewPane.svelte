@@ -132,7 +132,11 @@
       <span>{$layoutInfo.width} × {$layoutInfo.height}</span>
       <label
         class="toggle"
-        title={$ffmpegMissing ? "ffmpeg/ffprobe required" : "Compare against a clip"}
+        title={$ffmpegMissing
+          ? "ffmpeg/ffprobe required"
+          : !$activityInfo
+            ? "Load an activity first"
+            : "Compare against a clip"}
       >
         <input
           type="checkbox"

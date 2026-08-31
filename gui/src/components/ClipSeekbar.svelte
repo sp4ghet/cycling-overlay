@@ -18,7 +18,9 @@
   function onInput(e: Event) {
     const v = Number((e.target as HTMLInputElement).value);
     if (!dragging) {
+      // Keyboard / programmatic input: commit immediately and refresh the still.
       clipT.set(v);
+      if ($clipDisplayMode === "stills") requestClipFrame(v, false);
       return;
     }
     latest = v;
@@ -43,6 +45,11 @@
   }
 </script>
 
+<!-- Window-level release: a mouseup/touchend outside the thumb (or a cancelled
+     touch) must still end the drag; onUp's `dragging` guard makes stray
+     events no-ops. -->
+<svelte:window on:mouseup={onUp} on:touchend={onUp} on:touchcancel={onUp} />
+
 <section class="seekbar">
   <input
     type="range"
@@ -53,10 +60,7 @@
     aria-label="Clip time"
     on:input={onInput}
     on:mousedown={onDown}
-    on:mouseup={onUp}
     on:touchstart={onDown}
-    on:touchend={onUp}
-    on:touchcancel={onUp}
     disabled={!$syncClip}
   />
   <div class="labels">

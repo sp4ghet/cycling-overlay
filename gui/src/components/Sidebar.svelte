@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { get } from "svelte/store";
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
     session,
@@ -20,6 +21,7 @@
   } from "../lib/tauri";
   import CodecSelect from "./CodecSelect.svelte";
   import { ffmpegMissing, cliMissing, loadError } from "../lib/runtime-stores";
+  import { syncMode } from "../lib/sync-stores";
   import { parseTimeSpec, formatTimeSpec } from "../lib/time";
 
   // Uncontrolled time-range inputs: we grab DOM refs via bind:this and
@@ -93,13 +95,18 @@
         from_seconds: 0,
         to_seconds: info.duration_seconds,
       }));
-      previewT.set(0);
-      try {
-        const url = await previewFrame(0);
-        previewImage.set(url);
-      } catch (e) {
-        // Preview fails if no layout loaded — fine.
-        console.debug("initial preview skipped:", e);
+      // In Sync mode the `activityInfo` change already re-renders the overlay
+      // at the clip-implied time (App's renderSync); a t=0 frame here would
+      // race it and win.
+      if (!get(syncMode)) {
+        previewT.set(0);
+        try {
+          const url = await previewFrame(0);
+          previewImage.set(url);
+        } catch (e) {
+          // Preview fails if no layout loaded — fine.
+          console.debug("initial preview skipped:", e);
+        }
       }
     } catch (e) {
       loadError.set(`Failed to load activity ${path}: ${e}`);

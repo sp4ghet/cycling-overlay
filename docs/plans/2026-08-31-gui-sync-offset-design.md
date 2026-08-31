@@ -36,8 +36,9 @@ nudge); a standalone window (duplicated plumbing).
 
 ## UI
 
-- `Sync` toggle in the preview caption row (enabled once an activity is loaded
-  and ffmpeg/ffprobe are available).
+- `Sync` toggle in the preview caption row (enabled once an activity and layout
+  are loaded and ffmpeg is available; a missing ffprobe surfaces as an inline
+  probe error on Browse).
 - Clip strip: **Browse clip…**, filename, probed UTC start, display-mode badge
   (`video` / `stills`), inline error text. The badge is a click toggle
   `video` ⇄ `stills`, enabled once the `<video>` has loaded metadata — an

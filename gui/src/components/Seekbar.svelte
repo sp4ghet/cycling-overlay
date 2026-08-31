@@ -38,6 +38,11 @@
   }
 </script>
 
+<!-- Window-level release: a mouseup/touchend outside the thumb (or a cancelled
+     touch) must still end the drag; onUp's `dragging` guard makes stray
+     events no-ops. -->
+<svelte:window on:mouseup={onUp} on:touchend={onUp} on:touchcancel={onUp} />
+
 <section class="seekbar">
   <input
     type="range"
@@ -47,10 +52,7 @@
     value={$previewT}
     on:input={onInput}
     on:mousedown={onDown}
-    on:mouseup={onUp}
     on:touchstart={onDown}
-    on:touchend={onUp}
-    on:touchcancel={onUp}
     disabled={!$activityInfo}
   />
   <div class="labels">
