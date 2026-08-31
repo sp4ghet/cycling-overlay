@@ -28,16 +28,9 @@ impl AppState {
         g.layout = Some(l);
         g.layout_path = Some(p);
     }
-    pub fn layout_path(&self) -> Option<PathBuf> {
-        self.inner.lock().ok().and_then(|g| g.layout_path.clone())
-    }
     pub fn with_layout<R>(&self, f: impl FnOnce(&Layout) -> R) -> Option<R> {
         let g = self.inner.lock().ok()?;
         Some(f(g.layout.as_ref()?))
-    }
-    pub fn with_activity<R>(&self, f: impl FnOnce(&Activity) -> R) -> Option<R> {
-        let g = self.inner.lock().ok()?;
-        Some(f(g.activity.as_ref()?))
     }
     /// Borrow both for a single critical section. Used by preview rendering.
     pub fn with_both<R>(&self, f: impl FnOnce(&Layout, &Activity) -> R) -> Option<R> {

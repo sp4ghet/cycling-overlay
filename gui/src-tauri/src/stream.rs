@@ -1,6 +1,23 @@
 //! Overlay frame streaming for sync playback: renders a time range through
 //! the parallel pipeline and pushes ordered PNG frames to the frontend.
+//!
+//! # Wire contract
+//!
+//! Each channel message is an 8-byte little-endian header followed by a
+//! payload: `stream_id: u32 | frame_index: u32 | payload`.
+//!
+//! - Frame message: `frame_index` counts from 0 within the stream and the
+//!   payload is a PNG. The frame's activity time is
+//!   `from_seconds + frame_index / fps`, with `from_seconds` the *clamped*
+//!   value returned by `start_overlay_stream`.
+//! - Done marker: `frame_index == DONE_INDEX` (`u32::MAX`), empty payload —
+//!   the stream finished.
+//! - Error marker: `frame_index == ERROR_INDEX` (`u32::MAX - 1`), payload is
+//!   a UTF-8 error message — the stream failed mid-render.
+//!
+//! Cancelled streams just stop: no marker is sent after cancellation.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc::sync_channel, Arc, Mutex};
 use std::thread;
@@ -19,6 +36,14 @@ use crate::state::AppState;
 /// Hard limits: the frontend asks for 20 fps / ~960 px; anything wildly
 /// beyond that is a bug, not a preference.
 const MAX_FPS: u32 = 60;
+
+/// Longest span one stream request may cover, in seconds.
+const MAX_SPAN_SECONDS: f64 = 120.0;
+
+/// `frame_index` of the end-of-stream marker message (empty payload).
+pub const DONE_INDEX: u32 = u32::MAX;
+/// `frame_index` of the stream-error marker message (payload = UTF-8 message).
+pub const ERROR_INDEX: u32 = u32::MAX - 1;
 
 /// One message = 8-byte little-endian header (stream_id, frame_index) + PNG.
 pub fn encode_frame_msg(stream_id: u32, frame_index: u32, png: &[u8]) -> Vec<u8> {
@@ -60,6 +85,9 @@ pub fn validate(
     if to <= from {
         return Err("stream range is empty after clamping".into());
     }
+    if to - from > MAX_SPAN_SECONDS {
+        return Err(format!("stream span too long (max {} s)", MAX_SPAN_SECONDS));
+    }
     Ok((from, to, p.fps, p.width))
 }
 
@@ -92,27 +120,34 @@ pub fn render_range(
     const BUFFER_CAP: usize = 64;
     let (tx, rx) = sync_channel::<(u64, Vec<u8>)>(BUFFER_CAP);
 
+    // Per-worker text scratch reused across frames (glyph caches are the
+    // expensive part of `TextCtx::new`); the `Pixmap` stays per-frame.
+    thread_local! {
+        static TEXT: RefCell<render::TextCtx> = RefCell::new(render::TextCtx::new());
+    }
+
     // Workers render in parallel; this thread drains the reorder buffer so
     // the sink sees frames in order.
     thread::scope(|s| {
-        let cancel = Arc::clone(cancel);
+        let worker_cancel = Arc::clone(cancel);
         let worker = s.spawn(move || -> Result<(), String> {
             sch.par_bridge().try_for_each_init(
                 || tx.clone(),
                 |sender, (idx, t)| -> Result<(), String> {
-                    if cancel.load(Ordering::Relaxed) {
+                    if worker_cancel.load(Ordering::Relaxed) {
                         return Err("cancelled".into());
                     }
                     let mut full = Pixmap::new(src_w, src_h).ok_or("pixmap alloc failed")?;
-                    let mut text = render::TextCtx::new();
-                    render::render_frame(
-                        layout,
-                        activity,
-                        t,
-                        &mut text,
-                        &mut full,
-                        Color::TRANSPARENT,
-                    )
+                    TEXT.with(|text| {
+                        render::render_frame(
+                            layout,
+                            activity,
+                            t,
+                            &mut text.borrow_mut(),
+                            &mut full,
+                            Color::TRANSPARENT,
+                        )
+                    })
                     .map_err(|e| e.to_string())?;
                     let png = if scale < 1.0 {
                         let mut small = Pixmap::new(dw, dh).ok_or("downscale alloc failed")?;
@@ -134,14 +169,18 @@ pub fn render_range(
                 },
             )
         });
-        // Drain in order on this thread.
+        // Drain in order on this thread. Stop sinking the moment `cancel`
+        // is set (the sink itself may set it).
         let mut buf = ReorderBuffer::new(BUFFER_CAP);
         let mut emitted: u64 = 0;
-        while emitted < total {
+        while emitted < total && !cancel.load(Ordering::Relaxed) {
             match rx.recv() {
                 Ok((idx, png)) => {
                     buf.push(idx, png);
                     for ready in buf.drain_ready() {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
                         sink(emitted as u32, ready);
                         emitted += 1;
                     }
@@ -149,8 +188,18 @@ pub fn render_range(
                 Err(_) => break, // workers gone (cancel or error)
             }
         }
+        // Unblock any worker still parked in `send` so the scope can close.
+        drop(rx);
         match worker.join() {
-            Ok(Ok(())) | Ok(Err(_)) => Ok(()), // "cancelled" is not an error to the caller
+            Ok(Ok(())) => Ok(()),
+            // A cancelled stream just stops; a real render error propagates.
+            Ok(Err(e)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }
             Err(_) => Err("render worker panicked".to_string()),
         }
     })
@@ -158,10 +207,29 @@ pub fn render_range(
 
 #[derive(Default)]
 pub struct StreamState {
-    inner: Mutex<Option<Arc<AtomicBool>>>, // cancel flag of the active stream
+    /// `(stream_id, cancel flag)` of the active stream.
+    inner: Mutex<Option<(u32, Arc<AtomicBool>)>>,
     next_id: AtomicU32,
 }
 
+/// What `start_overlay_stream` returns: the stream id plus the *clamped*
+/// range actually being rendered (the frontend keys frames off this `from`).
+#[derive(serde::Serialize, Clone, Copy)]
+pub struct StreamHandle {
+    pub id: u32,
+    pub from_seconds: f64,
+    pub to_seconds: f64,
+}
+
+/// Start streaming overlay frames over `channel`.
+///
+/// Returns the stream id and the clamped `[from, to]` range. Each message is
+/// `stream_id: u32 LE | frame_index: u32 LE | payload`; a frame's activity
+/// time is `from_seconds + frame_index / fps`. The stream ends with a done
+/// marker (`frame_index == DONE_INDEX`, empty payload) or an error marker
+/// (`frame_index == ERROR_INDEX`, payload = UTF-8 message); cancelled
+/// streams just stop without a marker. Starting a new stream cancels the
+/// active one.
 #[tauri::command]
 pub fn start_overlay_stream(
     app_state: State<AppState>,
@@ -171,7 +239,7 @@ pub fn start_overlay_stream(
     to_seconds: f64,
     fps: u32,
     width: u32,
-) -> Result<u32, String> {
+) -> Result<StreamHandle, String> {
     let (layout, activity) = app_state.snapshot().ok_or("no activity/layout loaded")?;
     let (from, to, fps, width) = validate(
         &StreamParams {
@@ -188,14 +256,18 @@ pub fn start_overlay_stream(
     let id = stream_state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     {
         let mut g = stream_state.inner.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = g.replace(Arc::clone(&cancel)) {
+        if let Some((_, old)) = g.replace((id, Arc::clone(&cancel))) {
             old.store(true, Ordering::Relaxed); // cancel the previous stream
         }
     }
 
+    // Detached on purpose: the thread touches only owned snapshots and the
+    // channel, so process exit is safe at any point, and the single-active-
+    // stream rule above bounds how many can overlap (an old stream only
+    // finishes frames already in flight after its flag is set).
     thread::spawn(move || {
         let c2 = Arc::clone(&cancel);
-        let _ = render_range(
+        let result = render_range(
             &layout,
             &activity,
             from,
@@ -211,18 +283,30 @@ pub fn start_overlay_stream(
             },
         );
         if !cancel.load(Ordering::Relaxed) {
-            // Zero-PNG message = stream complete.
-            let _ = channel.send(InvokeResponseBody::Raw(encode_frame_msg(id, u32::MAX, &[])));
+            let marker = match result {
+                Ok(()) => encode_frame_msg(id, DONE_INDEX, &[]),
+                Err(e) => encode_frame_msg(id, ERROR_INDEX, e.as_bytes()),
+            };
+            let _ = channel.send(InvokeResponseBody::Raw(marker));
         }
     });
-    Ok(id)
+    Ok(StreamHandle {
+        id,
+        from_seconds: from,
+        to_seconds: to,
+    })
 }
 
+/// Cancel the stream with `stream_id`. A stale id (not the active stream)
+/// is a no-op, so a late stop can't kill a newer stream.
 #[tauri::command]
-pub fn stop_overlay_stream(stream_state: State<StreamState>) -> Result<(), String> {
+pub fn stop_overlay_stream(stream_state: State<StreamState>, stream_id: u32) -> Result<(), String> {
     let mut g = stream_state.inner.lock().map_err(|e| e.to_string())?;
-    if let Some(old) = g.take() {
-        old.store(true, Ordering::Relaxed);
+    if let Some((id, flag)) = g.as_ref() {
+        if *id == stream_id {
+            flag.store(true, Ordering::Relaxed);
+            *g = None;
+        }
     }
     Ok(())
 }
@@ -249,10 +333,12 @@ mod tests {
             width,
         };
         assert_eq!(
-            validate(&p(-5.0, 4000.0, 20, 960), 3600.0, 1920).unwrap(),
-            (0.0, 3600.0, 20, 960)
+            validate(&p(-5.0, 100.0, 20, 960), 3600.0, 1920).unwrap(),
+            (0.0, 100.0, 20, 960)
         );
         assert!(validate(&p(10.0, 10.0, 20, 960), 3600.0, 1920).is_err()); // empty
+        assert!(validate(&p(0.0, 200.0, 20, 960), 3600.0, 1920).is_err()); // span > 120 s
+        assert!(validate(&p(-5.0, 4000.0, 20, 960), 3600.0, 1920).is_err()); // span after clamping
         assert!(validate(&p(0.0, 10.0, 0, 960), 3600.0, 1920).is_err()); // fps 0
         assert!(validate(&p(0.0, 10.0, 61, 960), 3600.0, 1920).is_err()); // fps cap
         assert!(validate(&p(0.0, 10.0, 20, 4000), 3600.0, 1920).is_err()); // width cap
@@ -289,6 +375,58 @@ mod tests {
             assert_eq!(*idx, i as u32, "in order");
             assert_eq!(&png[0..4], &[0x89, 0x50, 0x4E, 0x47], "PNG magic");
         }
+        // IHDR: width at bytes 16..20, height at 20..24 (big-endian).
+        let png = &got[0].1;
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 480);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 270);
+    }
+
+    #[test]
+    fn frame_msg_markers() {
+        let done = encode_frame_msg(3, DONE_INDEX, &[]);
+        assert_eq!(done.len(), 8);
+        assert_eq!(u32::from_le_bytes(done[4..8].try_into().unwrap()), u32::MAX);
+        let err = encode_frame_msg(3, ERROR_INDEX, b"pixmap alloc failed");
+        assert_eq!(
+            u32::from_le_bytes(err[4..8].try_into().unwrap()),
+            u32::MAX - 1
+        );
+        assert_eq!(&err[8..], b"pixmap alloc failed");
+    }
+
+    #[test]
+    fn render_range_cancel_mid_stream() {
+        let ws = std::env::current_dir().unwrap();
+        let root = ws.parent().unwrap().parent().unwrap();
+        let mut activity = activity::load_gpx(&root.join("examples/short.gpx")).unwrap();
+        activity.prepare();
+        let layout: Layout = serde_json::from_str(
+            &std::fs::read_to_string(root.join("examples/layout.json")).unwrap(),
+        )
+        .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = Arc::clone(&cancel);
+        let mut got = 0usize;
+        // Cancelling from inside the sink stops the stream without an error.
+        render_range(
+            &layout,
+            &activity,
+            0.0,
+            2.0,
+            5,
+            480,
+            &cancel,
+            &mut |_, _| {
+                got += 1;
+                c2.store(true, Ordering::Relaxed);
+            },
+        )
+        .unwrap();
+        assert!(got >= 1, "at least the first frame lands");
+        assert!(
+            got < 10,
+            "cancel stops the stream early (total would be 10)"
+        );
     }
 
     #[test]
