@@ -15,6 +15,8 @@ const defaultSession: SessionState = {
   ffmpeg_path_override: null,
   sync_clip_path: null,
   clock_offset_seconds: 0,
+  sync_loop: null,
+  sync_muted: false,
 };
 
 export const session: Writable<SessionState> = writable(defaultSession);

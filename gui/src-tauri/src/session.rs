@@ -3,6 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::Manager;
 
+/// A–B loop marks on the sync clip, in clip seconds.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct LoopMarks {
+    pub a: f64,
+    pub b: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SessionState {
@@ -21,6 +28,10 @@ pub struct SessionState {
     pub sync_clip_path: Option<PathBuf>,
     /// Camera clock offset in seconds, i.e. the value for `batch --clock-offset`.
     pub clock_offset_seconds: f64,
+    /// A–B loop marks for sync playback (clip-relative seconds).
+    pub sync_loop: Option<LoopMarks>,
+    /// Whether sync playback audio is muted.
+    pub sync_muted: bool,
 }
 
 impl Default for SessionState {
@@ -38,6 +49,8 @@ impl Default for SessionState {
             ffmpeg_path_override: None,
             sync_clip_path: None,
             clock_offset_seconds: 0.0,
+            sync_loop: None,
+            sync_muted: false,
         }
     }
 }
@@ -110,6 +123,18 @@ mod tests {
             load_from_str(r#"{"sync_clip_path":"C:/x.mp4","clock_offset_seconds":-1.5}"#).unwrap();
         assert_eq!(s.sync_clip_path, Some(PathBuf::from("C:/x.mp4")));
         assert_eq!(s.clock_offset_seconds, -1.5);
+        let back = load_from_str(&to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn playback_fields_default_and_round_trip() {
+        let d = SessionState::default();
+        assert_eq!(d.sync_loop, None);
+        assert!(!d.sync_muted);
+        let s = load_from_str(r#"{"sync_loop":{"a":12.5,"b":25.0},"sync_muted":true}"#).unwrap();
+        assert_eq!(s.sync_loop, Some(LoopMarks { a: 12.5, b: 25.0 }));
+        assert!(s.sync_muted);
         let back = load_from_str(&to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
     }

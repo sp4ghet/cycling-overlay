@@ -11,6 +11,8 @@ export interface SessionState {
   ffmpeg_path_override: string | null;
   sync_clip_path: string | null;
   clock_offset_seconds: number;
+  sync_loop: { a: number; b: number } | null;
+  sync_muted: boolean;
 }
 
 export interface ActivityInfo {
