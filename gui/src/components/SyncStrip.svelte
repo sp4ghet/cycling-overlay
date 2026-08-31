@@ -16,6 +16,7 @@
     loopOn,
     bufferedAhead,
     videoEl,
+    LOOP_MIN_GAP,
   } from "../lib/sync-stores";
   import { loadSyncClip } from "../lib/sync-actions";
   import { requestClipFrame } from "../lib/clip-frame-dispatcher";
@@ -23,8 +24,6 @@
   import { formatTimeSpec } from "../lib/time";
 
   const STEPS = [-10, -1, -0.1, 0.1, 1, 10];
-  /** A loop needs at least this much room between the marks to be enabled. */
-  const LOOP_MIN_GAP = 0.05;
   let copied = false;
 
   $: offset = $session.clock_offset_seconds;

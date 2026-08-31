@@ -51,3 +51,6 @@ export const bufferedAhead: Writable<number> = writable(0);
  * ClipSeekbar read/seek the playhead without prop-drilling.
  */
 export const videoEl: Writable<HTMLVideoElement | null> = writable(null);
+/** Minimum gap (s) between the A-B marks for looping to be enabled: a
+ *  tighter pair would jump every few frames and pin the playhead. */
+export const LOOP_MIN_GAP = 0.05;

@@ -9,6 +9,9 @@ import {
   clipFrameImage,
   videoAvailable,
   syncError,
+  loopA,
+  loopB,
+  loopOn,
 } from "./sync-stores";
 import { requestClipFrame } from "./clip-frame-dispatcher";
 
@@ -34,6 +37,12 @@ export interface LoadSyncClipOptions {
 export async function loadSyncClip(path: string, opts: LoadSyncClipOptions = {}): Promise<void> {
   const fetchFrame = opts.fetchFrame ?? true;
   syncError.set(null);
+  // Loop marks are per-clip: any (re)load invalidates them. Session restore
+  // re-hydrates persisted marks *after* this resolves (App.svelte).
+  loopOn.set(false);
+  loopA.set(null);
+  loopB.set(null);
+  session.update((s) => ({ ...s, sync_loop: null }));
   try {
     const info = await probeClip(path, get(session).ffmpeg_path_override);
     // Unpublish the previous clip first: `syncActivityT` derives from

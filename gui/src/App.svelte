@@ -56,13 +56,6 @@
         s = { ...s, codec: "prores4444" };
       }
       session.set(s);
-      // Hydrate A–B loop marks. `loopOn` is never auto-enabled on restore —
-      // a hand-edited session file with degenerate marks (b <= a + gap) must
-      // not pin the playhead; SyncStrip's guard keeps such a pair disabled.
-      if (s.sync_loop) {
-        loopA.set(s.sync_loop.a);
-        loopB.set(s.sync_loop.b);
-      }
     } catch (e) {
       console.error("session_load failed:", e);
       return;
@@ -111,6 +104,18 @@
         restoreErrors.push(`sync clip ${s.sync_clip_path} (${err})`);
         session.update((cur) => ({ ...cur, sync_clip_path: null }));
       }
+    }
+    // Hydrate A–B loop marks — after the clip restore, because `loadSyncClip`
+    // resets marks (they're per-clip, and it also nulls `session.sync_loop`,
+    // so a successful restore writes them back). Marks without their clip are
+    // dropped. `loopOn` is never auto-enabled — a hand-edited session file
+    // with degenerate marks (b <= a + gap) must not pin the playhead;
+    // SyncStrip's guard keeps such a pair disabled.
+    const marks = s.sync_loop;
+    if (marks && get(syncClip)) {
+      loopA.set(marks.a);
+      loopB.set(marks.b);
+      session.update((cur) => ({ ...cur, sync_loop: marks }));
     }
     if (restoreErrors.length > 0) {
       loadError.set(`Could not restore previous session: ${restoreErrors.join("; ")}`);
@@ -223,13 +228,14 @@
   // never while typing in a field, and only when the transport is shown
   // (sync mode, decodable video, video display mode).
   function isEditable(t: EventTarget | null): boolean {
-    return (
-      t instanceof HTMLElement &&
-      (["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || t.isContentEditable)
-    );
+    if (!(t instanceof HTMLElement)) return false;
+    // Range inputs (the seekbars) don't take Space — exempt them so Space
+    // still toggles playback right after a seekbar drag left one focused.
+    if (t instanceof HTMLInputElement) return t.type !== "range";
+    return ["TEXTAREA", "SELECT"].includes(t.tagName) || t.isContentEditable;
   }
   function onKey(e: KeyboardEvent) {
-    if (e.code !== "Space") return;
+    if (e.code !== "Space" || e.repeat) return;
     if (!get(syncMode) || !get(videoAvailable) || get(clipDisplayMode) !== "video") return;
     if (isEditable(e.target)) return;
     // Also swallows the browser's space-activation of a focused button, so a

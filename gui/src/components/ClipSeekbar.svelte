@@ -86,11 +86,13 @@
       on:touchstart={onDown}
       disabled={!$syncClip}
     />
+    <!-- Marks beyond the clip (stale/hand-edited session) get no tick rather
+         than an overflowing one. -->
     {#if duration > 0}
-      {#if $loopA != null}
+      {#if $loopA != null && $loopA <= duration}
         <div class="tick" style="left: {($loopA / duration) * 100}%" title="Loop A"></div>
       {/if}
-      {#if $loopB != null}
+      {#if $loopB != null && $loopB <= duration}
         <div class="tick" style="left: {($loopB / duration) * 100}%" title="Loop B"></div>
       {/if}
     {/if}

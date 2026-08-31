@@ -19,6 +19,8 @@
     loopOn,
     bufferedAhead,
     videoEl,
+    clipDragging,
+    LOOP_MIN_GAP,
   } from "../lib/sync-stores";
   import { inRange } from "../lib/sync";
   import { requestClipFrame } from "../lib/clip-frame-dispatcher";
@@ -139,8 +141,46 @@
   }
 
   function onVideoPause() {
+    // Commit the playhead before flipping `playing`: `clipT` lags the video
+    // by up to ~100 ms (throttle below), and the !playing follow block would
+    // otherwise rewind the video to that stale position.
+    if (video) clipT.set(video.currentTime);
     playing.set(false);
   }
+
+  // Stale-overlay flash on pause: the fresh full-res still takes ~100 ms to
+  // land, and `$previewImage` still holds the pre-play frame — swapping the
+  // canvas for the <img> at once would flash that stale overlay. `lingering`
+  // keeps the canvas (its last painted frame, i.e. the current playhead)
+  // mounted and the overlay <img> hidden until a still arrives *after* the
+  // pause; both flip in the same flush, so the fresh <img> replaces the
+  // canvas with no stale frame in between. An emission while `lingering` is
+  // necessarily post-pause: renderSync is guarded during playback, so nothing
+  // lands mid-play. Both subscriptions live for the component's life
+  // (released in onDestroy) — repeated pauses reuse them, no per-pause churn.
+  // The timeout is a backstop: if no still ever lands (preview path
+  // unavailable, Sync turned off mid-linger), don't hold the stale canvas or
+  // hide the still forever.
+  const LINGER_MAX_MS = 1000;
+  let lingering = false;
+  let wasPlaying = false;
+  let lingerTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearLinger() {
+    clearTimeout(lingerTimer);
+    lingering = false;
+  }
+  const unsubLinger = playing.subscribe((p) => {
+    if (p) clearLinger();
+    else if (wasPlaying && get(syncClip)) {
+      clearTimeout(lingerTimer);
+      lingering = true;
+      lingerTimer = setTimeout(() => (lingering = false), LINGER_MAX_MS);
+    }
+    wasPlaying = p;
+  });
+  const unsubStillArrived = previewImage.subscribe(() => {
+    if (lingering) clearLinger();
+  });
 
   // While playing the video drives `clipT` so the seekbar follows, throttled
   // to ~10 Hz. Each set re-derives `syncActivityT`, but App's subscriber is a
@@ -151,9 +191,12 @@
   let lastClipTPush = 0;
   function onTimeUpdate() {
     if (!video || !$playing) return;
+    // While the seekbar thumb is held the user is choosing a position: skip
+    // both the follow (no thumb fight) and the loop jump.
+    if (get(clipDragging)) return;
     const a = get(loopA);
     const b = get(loopB);
-    if (get(loopOn) && a != null && b != null && b > a + 0.05 && video.currentTime >= b) {
+    if (get(loopOn) && a != null && b != null && b > a + LOOP_MIN_GAP && video.currentTime >= b) {
       video.currentTime = a;
       clipT.set(a);
       lastClipTPush = performance.now();
@@ -168,6 +211,9 @@
   onDestroy(() => {
     playing.set(false);
     player.stop();
+    clearTimeout(lingerTimer);
+    unsubLinger();
+    unsubStillArrived();
   });
 </script>
 
@@ -206,19 +252,20 @@
         {#if $clipDisplayMode === "stills" && $clipFrameImage}
           <img class="clip" src={$clipFrameImage} alt="Clip frame" />
         {/if}
-        {#if $playing}
+        {#if $playing || lingering}
           <!-- Live overlay during playback: above the video layer, replacing
-               the full-res still <img> below while it runs. -->
+               the full-res still <img> below while it runs. Lingers after a
+               pause until the fresh still arrives (see `lingering`). -->
           <canvas class="clip-canvas" bind:this={canvasEl}></canvas>
         {/if}
       {/if}
-      {#if $previewImage && overlayVisible && !$playing}
+      {#if $previewImage && overlayVisible && !$playing && !lingering}
         <img class="overlay" src={$previewImage} alt="Preview frame" />
       {/if}
       {#if $syncMode && $syncClip && !overlayVisible}
         <div class="hint">clip time is outside the activity</div>
       {/if}
-      {#if $playing && $bufferedAhead === 0}
+      {#if $playing && $bufferedAhead === 0 && overlayVisible}
         <div class="hint">rendering…</div>
       {/if}
     </div>

@@ -70,6 +70,9 @@ export class OverlayPlayer {
     this.streamId = -1;
     if (id >= 0) stopOverlayStream(id).catch(() => {});
     this.lastErrorAt = -Infinity; // clear the error backoff latch
+    // Deliberate cold-resume trade-off: the buffer is discarded on every
+    // stop, so resuming re-streams from scratch (a brief "rendering…") in
+    // exchange for a simple lifecycle and bounded bitmap memory.
     this.buffer.clear();
     this.lastBufferedRounded = 0;
     bufferedAhead.set(0);
