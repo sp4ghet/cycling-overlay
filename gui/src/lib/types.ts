@@ -9,10 +9,13 @@ export interface SessionState {
   to_seconds: number | null;
   cli_path_override: string | null;
   ffmpeg_path_override: string | null;
+  sync_clip_path: string | null;
+  clock_offset_seconds: number;
 }
 
 export interface ActivityInfo {
   duration_seconds: number;
+  start_time_utc: string;
   sample_count: number;
   metrics_present: string[];
 }

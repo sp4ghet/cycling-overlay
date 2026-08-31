@@ -16,6 +16,11 @@ pub struct SessionState {
     pub to_seconds: Option<f64>,
     pub cli_path_override: Option<PathBuf>,
     pub ffmpeg_path_override: Option<PathBuf>,
+    /// Clip loaded in the preview's Sync mode (persisted so the comparison
+    /// survives restarts).
+    pub sync_clip_path: Option<PathBuf>,
+    /// Camera clock offset in seconds, i.e. the value for `batch --clock-offset`.
+    pub clock_offset_seconds: f64,
 }
 
 impl Default for SessionState {
@@ -31,6 +36,8 @@ impl Default for SessionState {
             to_seconds: None,
             cli_path_override: None,
             ffmpeg_path_override: None,
+            sync_clip_path: None,
+            clock_offset_seconds: 0.0,
         }
     }
 }
@@ -92,5 +99,18 @@ mod tests {
     fn unknown_fields_ignored() {
         let s = load_from_str(r#"{"codec":"prores4444","future_field":42}"#);
         assert!(s.is_ok());
+    }
+
+    #[test]
+    fn sync_fields_default_and_round_trip() {
+        let d = SessionState::default();
+        assert_eq!(d.sync_clip_path, None);
+        assert_eq!(d.clock_offset_seconds, 0.0);
+        let s =
+            load_from_str(r#"{"sync_clip_path":"C:/x.mp4","clock_offset_seconds":-1.5}"#).unwrap();
+        assert_eq!(s.sync_clip_path, Some(PathBuf::from("C:/x.mp4")));
+        assert_eq!(s.clock_offset_seconds, -1.5);
+        let back = load_from_str(&to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
     }
 }
