@@ -29,6 +29,7 @@ export function createLatestWins<A extends unknown[], R>(
     try {
       const r = await fetch(...args);
       if (id > lastApplied) {
+        // Concurrent-mode staleness guard; in serial mode ids are always increasing.
         lastApplied = id;
         apply(r);
       }
@@ -49,28 +50,29 @@ export function createLatestWins<A extends unknown[], R>(
   }
 
   // Serial: one in flight, newest pending args replace older pending ones.
+  // `inFlight` is cleared inside `drain`'s own `finally` so it happens in the
+  // same tick as the final `pending` check - no window where a new call sees a
+  // stale `inFlight` and is silently dropped.
   let inFlight: Promise<void> | null = null;
   let pending: A | null = null;
-  let drained: Promise<void> = Promise.resolve();
 
   async function drain(): Promise<void> {
-    while (pending) {
-      const args = pending;
-      pending = null;
-      await runOne(args);
+    opts.setBusy?.(true);
+    try {
+      while (pending) {
+        const args = pending;
+        pending = null;
+        await runOne(args);
+      }
+    } finally {
+      inFlight = null;
+      opts.setBusy?.(false);
     }
   }
 
   return (...args: A) => {
     pending = args;
-    if (!inFlight) {
-      opts.setBusy?.(true);
-      inFlight = drain().finally(() => {
-        inFlight = null;
-        opts.setBusy?.(false);
-      });
-      drained = inFlight;
-    }
-    return drained;
+    if (!inFlight) inFlight = drain();
+    return inFlight;
   };
 }

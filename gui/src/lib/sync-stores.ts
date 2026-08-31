@@ -6,6 +6,10 @@ import { activityTimeFor } from "./sync";
 export const syncMode: Writable<boolean> = writable(false);
 /** Probed info for the loaded clip; null until a clip is picked successfully. */
 export const syncClip: Writable<ClipInfo | null> = writable(null);
+/**
+ * Runtime truth: the clip that probed successfully this session (nulled on
+ * probe failure). `session.sync_clip_path` is the persisted last choice.
+ */
 export const syncClipPath: Writable<string | null> = writable(null);
 /** Seconds into the clip. */
 export const clipT: Writable<number> = writable(0);
