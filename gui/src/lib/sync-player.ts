@@ -69,6 +69,7 @@ export class OverlayPlayer {
     const id = this.streamId;
     this.streamId = -1;
     if (id >= 0) stopOverlayStream(id).catch(() => {});
+    this.lastErrorAt = -Infinity; // clear the error backoff latch
     this.buffer.clear();
     this.lastBufferedRounded = 0;
     bufferedAhead.set(0);
@@ -179,6 +180,10 @@ export class OverlayPlayer {
         }
         this.buffer.insert(key, bmp);
       })
-      .catch(() => {}); // one undecodable frame must not kill playback
+      // One undecodable frame must not kill playback. Worst case (every
+      // frame of a done stream fails to decode) coverage never builds and
+      // the planner re-requests once the stream is done — throttled
+      // naturally by the request round-trip; accepted.
+      .catch(() => {});
   }
 }

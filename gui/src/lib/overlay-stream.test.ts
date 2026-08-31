@@ -162,6 +162,16 @@ describe("shouldRequest", () => {
     expect(shouldRequest(100, dur, live, b, opts)).toEqual({ from: 106, to: 130 });
   });
 
+  it("waits on an unfinished extension stream contiguous with coverage", () => {
+    // Steady state: coverage runs [122, 130), the extension stream starts at
+    // its end (130). The playhead is behind live.from, but the stream is
+    // rendering exactly what comes next — must NOT be cancelled.
+    const b = buf();
+    for (let k = 122 * 20; k < 130 * 20; k++) b.insert(k, "x");
+    const live = { id: 1, from: 130, to: 152, done: false };
+    expect(shouldRequest(122.5, dur, live, b, opts)).toBeNull();
+  });
+
   it("re-requests when the playhead escapes the live range", () => {
     const live = { id: 1, from: 100, to: 130, done: false };
     expect(shouldRequest(500, dur, live, buf(), opts)).toEqual({ from: 500, to: 530 }); // seek fwd

@@ -91,11 +91,15 @@ export function shouldRequest<T>(
   buffer: FrameBuffer<T>,
   opts: PlanOpts,
 ): { from: number; to: number } | null {
-  if (live && !live.done) {
-    // Still rendering: wait as long as the playhead is inside its range,
+  if (live && !live.done && playheadT <= live.to) {
+    // Still rendering: wait when the playhead is inside its range, OR when
+    // the stream is an extension starting right where buffered coverage ends
+    // (steady state: requests fire from playheadT + covered, ahead of the
+    // playhead). Either way it is rendering what we need next — don't cancel,
     // even if the wanted lookahead extends past live.to (extend on done).
     const eps = 1 / buffer.fps;
-    if (playheadT >= live.from - eps && playheadT <= live.to) return null;
+    const coveredTo = playheadT + buffer.coverageAhead(playheadT);
+    if (playheadT >= live.from - eps || live.from <= coveredTo + eps) return null;
     // Playhead escaped (seek/offset nudge): plan a fresh request.
   }
   const req = planRequest(playheadT, buffer, opts);
