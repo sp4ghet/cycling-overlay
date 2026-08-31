@@ -12,7 +12,7 @@ use tiny_skia::{Color, Pixmap};
 
 use crate::args::{CommonRenderOpts, RenderArgs};
 use crate::ffmpeg::{EncodeOpts, FfmpegWriter};
-use crate::pipeline::{FrameScheduler, ReorderBuffer};
+use render::pipeline::{FrameScheduler, ReorderBuffer};
 
 /// Progress sink. `Bar` draws an indicatif bar; `Json` emits one JSON
 /// line per event to stderr (consumed by the GUI's export pipeline).

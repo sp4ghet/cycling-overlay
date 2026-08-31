@@ -1,4 +1,5 @@
 pub mod frame;
+pub mod pipeline;
 pub mod text;
 pub mod widgets;
 
