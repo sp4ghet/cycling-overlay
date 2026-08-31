@@ -18,6 +18,16 @@
 - Tauri commands receive camelCase args from `invoke` and map them to snake_case Rust params automatically.
 - The GUI cannot import the CLI crate (binary-only); `probe` logic is re-implemented here deliberately.
 
+**Deviations during execution** (the tasks below are the plan as written; the code is the truth):
+- `clip_frame` has no `accurate` parameter: a single input-side `-ss` is frame-accurate on modern ffmpeg, and the two-stage seek measured 1.7 s at 1920 px on 4K HEVC. It returns JPEG (`-c:v mjpeg -q:v 3`, `data:image/jpeg;base64,…`), not PNG, and is an `async` command (ffmpeg on `spawn_blocking`). `clipFrame` in `tauri.ts` mirrors this: `(path, tSeconds, downscaleWidth, ffmpegPathOverride)`.
+- `probe_clip` takes a `tauri::AppHandle` and grants asset-protocol scope for the path (`asset_protocol_scope().allow_file`); `tauri.conf.json` enables `assetProtocol` with no static scope. Session restore therefore re-probes rather than reusing cached `ClipInfo`.
+- `quiet_command` (no console window on Windows) and `tool_name` live in `binary.rs`, shared by `clip.rs`; the plan had `tool_name` private to `clip.rs`.
+- `clip::fmt_utc` formats every IPC timestamp as RFC 3339 with milliseconds (`.000Z`), used for both `ClipInfo.creation_time_utc` and `ActivityInfo.start_time_utc`.
+- `createLatestWins` gained a `serial` option (one fetch in flight, newest pending args win); `clip-frame-dispatcher.ts` uses it so ffmpeg never fans out. Release-width stills are scaled to the layout width, not native.
+- `loadSyncClip` lives in `gui/src/lib/sync-actions.ts` (the Task 6 note's "do that" option) and is called by both `SyncStrip` and `App` restore.
+- The `<video>` metadata timeout is a `use:metadataTimeout` element-mount action, and the element is `{#key $syncClip}`-remounted so re-picking the same path re-runs the probe. Stills is the default display mode; `video` is only set on `loadedmetadata` with `videoWidth > 0`.
+- Final counts: 38 vitest tests; 28 cargo tests in `cycling-overlay-gui` plus 1 `#[ignore]`d real-ffmpeg smoke test.
+
 ---
 
 ### Task 1: Expose activity start time + session fields (backend)

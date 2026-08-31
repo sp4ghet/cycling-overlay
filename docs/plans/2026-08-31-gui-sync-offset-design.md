@@ -1,7 +1,7 @@
 # GUI sync mode — design
 
 **Date:** 2026-08-31
-**Status:** approved, not yet implemented
+**Status:** implemented (feature/gui-sync-offset)
 **Builds on:** `2026-08-29-batch-footage-sync-design.md` (the `batch` subcommand and its `--clock-offset`).
 
 ## Goal
@@ -20,7 +20,8 @@ then presents the value to copy into `batch.ps1` / the CLI.
 - The `cycling-overlay` CLI crate is binary-only, so its `probe` module cannot
   be imported by the GUI backend. The GUI gets its own small ffprobe call.
 - `Activity.start_time` is not exposed to the frontend today; `ActivityInfo`
-  gains `start_time_utc`.
+  gains `start_time_utc`. All timestamps crossing IPC are RFC 3339 UTC with
+  milliseconds (`…T00:00:00.000Z`) so `Date.parse` handles them uniformly.
 
 ## Approach
 
@@ -47,8 +48,8 @@ nudge); a standalone window (duplicated plumbing).
   `[-10s] [-1s] [-0.1s] [ -1.5 ] s [+0.1s] [+1s] [+10s]   --clock-offset -1.5 [Copy]`
   The number input is editable; nudges step it.
 - Edge states: activity time outside the activity → overlay hidden, hint
-  "clip time outside activity"; clip without `creation_time` → rejected with
-  inline error.
+  "clip time is outside the activity"; clip without `creation_time` →
+  rejected with inline error.
 
 ## Mapping
 
@@ -62,23 +63,39 @@ one path.
 
 ## Backend (`gui/src-tauri/src/clip.rs`)
 
-- `probe_clip(path) -> ClipInfo { duration_seconds, creation_time_utc, video_codec, pix_fmt }`
-  via `ffprobe -v error -print_format json -show_entries format=duration:format_tags=creation_time:stream=codec_name,pix_fmt`.
-  ffprobe is resolved like ffmpeg (override dir → sibling of exe → PATH).
-- `clip_frame(path, t_seconds, downscale_width?) -> data:image/png;base64,…`
-  via `ffmpeg -ss T -i clip -frames:v 1 -vf scale=W:-2 -f image2pipe -c:v png -`.
-  Fast (pre-`-i`) seek while dragging; accurate (post-`-i`) seek on release.
-- `ActivityInfo.start_time_utc: String` (RFC3339) added to `load_activity`.
+- `probe_clip(app, path, ffmpeg_path_override) -> ClipInfo { duration_seconds, creation_time_utc, video_codec, pix_fmt }`
+  via `ffprobe -v error -print_format json -show_entries format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic`
+  (the real video stream is the non-cover-art `video` stream; DJI clips carry
+  a trailing mjpeg thumbnail). ffprobe is resolved like ffmpeg (override dir →
+  sibling of exe → PATH). It also grants asset-protocol scope for `path`
+  (`app.asset_protocol_scope().allow_file`), which is why session restore
+  re-probes instead of reusing cached `ClipInfo`.
+- `clip_frame(path, t_seconds, downscale_width?, ffmpeg_path_override) -> data:image/jpeg;base64,…`
+  via `ffmpeg -ss T -i clip -frames:v 1 -vf scale=W:-2 -pix_fmt yuvj420p -f image2pipe -c:v mjpeg -q:v 3 -`.
+  A single input-side `-ss` is frame-accurate on modern ffmpeg (keyframe seek
+  + decode forward); the fast/accurate seek pair was dropped after measuring
+  1.7 s at 1920 px on 4K HEVC. Async command (ffmpeg runs on a blocking
+  thread). `downscale_width` is 800 while dragging and the layout width on
+  release.
+- `ActivityInfo.start_time_utc: String` (RFC 3339, `.000Z`) added to
+  `load_activity`; shares `clip::fmt_utc` with `ClipInfo.creation_time_utc`.
+- `binary::quiet_command` builds a `Command` with no console window on
+  Windows; `binary::tool_name` adds `.exe` there.
 
 ## Video vs stills
 
 After probing, the frontend mounts `<video preload="metadata">` with
-`convertFileSrc(path)` (requires enabling Tauri `assetProtocol`, scope `**`,
-plus the matching capability). On element `error` or a rejected
-`canPlayType`, it switches to stills: clip-seekbar changes call `clip_frame`
-through a second latest-wins dispatcher (downscaled while dragging, full-res
-on release). In video mode the element stays paused; `seeked`/`pause` events
-drive the overlay re-render. No per-frame playback tracking.
+`convertFileSrc(path)`. Tauri `assetProtocol` is enabled with an empty static
+scope; `probe_clip` grants per-file access, so only clips the user picked (or
+restored and re-probed) are reachable. Stills is the default mode: the
+element is promoted to `video` only on `loadedmetadata` with a non-zero
+`videoWidth`, and a 3 s timeout (armed when the element mounts; the element
+is `{#key}`-remounted per probe) vetoes late metadata. On element `error` it
+falls back to stills and fetches the current frame. Clip-seekbar changes call
+`clip_frame` through a serial latest-wins dispatcher — one ffmpeg in flight,
+newest pending request wins (downscaled while dragging, layout width on
+release). In video mode the element stays paused and `currentTime` follows
+the seekbar. No per-frame playback tracking.
 
 ## Session
 
@@ -100,14 +117,19 @@ re-probed; failure clears it via the existing `loadError` banner.
 - `ClipSeekbar.svelte` — seekbar over clip duration.
 - `PreviewPane.svelte` — gains the clip layer beneath the overlay image.
 - `App.svelte` — session restore of clip + offset; toggle wiring.
-- Stores: `syncMode`, `syncClip`, `clipT`, `clipDisplayMode`, `clipFrameImage`,
-  `clockOffset`; derived `activityT`.
+- Stores (`sync-stores.ts`): `syncMode`, `syncClip`, `syncClipPath`, `clipT`,
+  `clipDisplayMode`, `clipFrameImage`, `clipFrameBusy`, `syncError`; derived
+  `syncActivityT`. The offset lives in `session.clock_offset_seconds`.
+  `sync-actions.ts` holds `loadSyncClip` (probe + first still), shared by the
+  picker and session restore.
 
 ## Testing
 
 - Vitest: `sync.ts` (`activityT` incl. negative and day-crossing cases,
   `formatOffsetArg` for 0 / −1.5 / 2, `inRange`).
-- Rust: ffprobe JSON parser in `clip.rs` (captured Osmo output; missing tag).
+- Rust: ffprobe JSON parser in `clip.rs` (captured Osmo output; cover-art
+  ordering; missing tag), ffmpeg argv builder, and an `#[ignore]`d real-ffmpeg
+  smoke test.
 - Manual checklist (added to `gui/README.md`): load a DJI clip → badge shows
   `stills` (or `video` when the HEVC extension is installed); scrub; nudge;
   copy; paste into `batch.ps1`; restart → clip and offset restored.
