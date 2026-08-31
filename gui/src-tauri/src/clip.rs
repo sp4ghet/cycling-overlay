@@ -143,23 +143,36 @@ pub fn probe_clip(
     parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// How far before `t` the accurate seek jumps (input-side `-ss`) before
+/// decoding forward to the exact frame. Must exceed the clip's GOP length
+/// (DJI: <= 1-2 s) or the pre-seek lands past the keyframe we need.
+const PRE_SEEK_S: f64 = 2.0;
+
 /// Build the ffmpeg argv that writes one PNG frame of `clip` at `t` to stdout.
-/// `accurate = false` puts `-ss` before `-i` (keyframe-fast, ±0.5 s); `true`
-/// puts it after (frame-exact, decodes from the previous keyframe).
+///
+/// `accurate = false`: a single `-ss t` before `-i`, which snaps to the
+/// nearest keyframe (fast, +-GOP/2). `accurate = true`: `-ss (t - PRE_SEEK_S)`
+/// before `-i` for a cheap keyframe jump, then `-ss PRE_SEEK_S` after it so
+/// ffmpeg decodes only the last couple of seconds up to the exact frame. A
+/// lone output-side `-ss` would instead decode from the start of the file.
 pub fn ffmpeg_frame_args(
     clip: &Path,
     t: f64,
     downscale_width: Option<u32>,
     accurate: bool,
 ) -> Vec<String> {
-    let t = format!("{:.3}", t.max(0.0));
+    let t = t.max(0.0);
+    let secs = |x: f64| format!("{:.3}", x);
     let mut a: Vec<String> = vec!["-v".into(), "error".into(), "-nostdin".into()];
-    if !accurate {
-        a.extend(["-ss".to_string(), t.clone()]);
-    }
+    let pre = if accurate {
+        (t - PRE_SEEK_S).max(0.0)
+    } else {
+        t
+    };
+    a.extend(["-ss".to_string(), secs(pre)]);
     a.extend(["-i".to_string(), clip.to_string_lossy().into_owned()]);
     if accurate {
-        a.extend(["-ss".to_string(), t]);
+        a.extend(["-ss".to_string(), secs(t - pre)]);
     }
     a.extend(["-frames:v".to_string(), "1".to_string()]);
     if let Some(w) = downscale_width {
@@ -366,13 +379,35 @@ mod tests {
         let i_in = fast.iter().position(|a| a == "-i").unwrap();
         assert!(i_ss < i_in, "{fast:?}");
         assert!(fast.contains(&"scale=800:-2".to_string()));
+        // Accurate seek: a coarse -ss before -i, then an exact -ss after it.
         let accurate = ffmpeg_frame_args(clip, 12.5, None, true);
-        let i_ss = accurate.iter().position(|a| a == "-ss").unwrap();
+        let ss: Vec<usize> = accurate
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "-ss")
+            .map(|(i, _)| i)
+            .collect();
         let i_in = accurate.iter().position(|a| a == "-i").unwrap();
-        assert!(i_ss > i_in, "{accurate:?}");
+        assert_eq!(ss.len(), 2, "{accurate:?}");
+        assert!(ss[0] < i_in && ss[1] > i_in, "{accurate:?}");
+        assert_eq!(accurate[ss[0] + 1], "10.500");
+        assert_eq!(accurate[ss[1] + 1], "2.000");
         assert!(!accurate.iter().any(|a| a.starts_with("scale=")));
         assert_eq!(accurate.last().unwrap(), "-"); // PNG to stdout
-        assert!(accurate.contains(&"12.500".to_string()));
+    }
+
+    #[test]
+    fn accurate_seek_near_start_clamps() {
+        let a = ffmpeg_frame_args(Path::new("c.mp4"), 0.5, None, true);
+        let ss: Vec<usize> = a
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| *x == "-ss")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(ss.len(), 2, "{a:?}");
+        assert_eq!(a[ss[0] + 1], "0.000");
+        assert_eq!(a[ss[1] + 1], "0.500");
     }
 
     #[test]
