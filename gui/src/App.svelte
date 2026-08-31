@@ -21,7 +21,7 @@
     onLayoutReloaded,
     onLayoutError,
   } from "./lib/tauri";
-  import { requestPreview } from "./lib/preview-dispatcher";
+  import { requestPreview, DRAG_WIDTH } from "./lib/preview-dispatcher";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
   import {
@@ -40,8 +40,6 @@
   let layoutError: string | null = null;
   // Tauri event unlisteners and store unsubscribers, all released on destroy.
   const unlistens: UnlistenFn[] = [];
-  /** Overlay width while the clip seekbar is dragged (same as Seekbar.svelte). */
-  const DRAG_WIDTH = 800;
 
   onMount(async () => {
     let s;

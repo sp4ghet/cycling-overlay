@@ -1,6 +1,9 @@
 import { previewFrame } from "./tauri";
 import { previewImage, previewBusy } from "./stores";
 
+/** Width used while scrubbing: cheap to render/decode, good enough to see motion. */
+export const DRAG_WIDTH = 800;
+
 let nextId = 0;
 let lastReceived = -1;
 

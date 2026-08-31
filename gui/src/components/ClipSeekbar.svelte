@@ -56,6 +56,7 @@
     on:mouseup={onUp}
     on:touchstart={onDown}
     on:touchend={onUp}
+    on:touchcancel={onUp}
     disabled={!$syncClip}
   />
   <div class="labels">

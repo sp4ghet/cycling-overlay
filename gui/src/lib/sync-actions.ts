@@ -36,9 +36,13 @@ export async function loadSyncClip(path: string, opts: LoadSyncClipOptions = {})
   syncError.set(null);
   try {
     const info = await probeClip(path, get(session).ffmpeg_path_override);
-    // Reset per-clip state *before* publishing the clip: `syncActivityT`
-    // derives from `syncClip` + `clipT`, so the other order would emit once
-    // at the previous clip's time and render a wasted overlay frame.
+    // Unpublish the previous clip first: `syncActivityT` derives from
+    // `syncClip` + `clipT`, so with a clip still set the `clipT` reset below
+    // would emit a finite time at the *old* clip and render a wasted overlay
+    // frame. With `syncClip` null it's NaN throughout the resets (NaN -> NaN
+    // dedupes; App's renderSync bails on null), and exactly one finite
+    // emission follows when the new clip is published.
+    syncClip.set(null);
     clipT.set(0);
     clipDisplayMode.set("stills");
     clipFrameImage.set(null);

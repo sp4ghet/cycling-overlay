@@ -3,9 +3,8 @@ import { clipFrame } from "./tauri";
 import { session, layoutInfo } from "./stores";
 import { clipFrameImage, clipFrameBusy, syncClipPath, syncError } from "./sync-stores";
 import { createLatestWins } from "./latest-wins";
-
 /** Width used while dragging: cheap to decode/encode, good enough to see motion. */
-const DRAG_WIDTH = 800;
+import { DRAG_WIDTH } from "./preview-dispatcher";
 
 const run = createLatestWins(
   (path: string, t: number, downscaleWidth: number | null) =>
