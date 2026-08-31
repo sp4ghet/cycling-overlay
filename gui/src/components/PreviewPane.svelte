@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
   import { convertFileSrc } from "@tauri-apps/api/core";
   import { previewImage, previewBusy, layoutInfo, activityInfo } from "../lib/stores";
   import {
@@ -40,20 +39,27 @@
   // the default, so a video that never fires `loadedmetadata` needs no state
   // change - it just stays hidden. The timeout only makes sure a very late
   // `loadedmetadata` doesn't flip the mode after the user has settled in.
+  //
+  // The timer is tied to the element's lifecycle (a `use:` action), not to
+  // `videoSrc`: the element only exists while Sync is on, so a src-driven
+  // timer would expire with nothing mounted (e.g. session restore) and then
+  // wrongly veto the real `loadedmetadata` once the user ticks Sync.
   const VIDEO_META_TIMEOUT_MS = 3000;
   let metaTimer: ReturnType<typeof setTimeout> | undefined;
   let videoTimedOut = false;
 
-  $: armVideoTimeout(videoSrc);
-  function armVideoTimeout(src: string | null) {
+  function metadataTimeout(_el: HTMLVideoElement) {
     clearTimeout(metaTimer);
     videoTimedOut = false;
-    if (!src) return;
     metaTimer = setTimeout(() => {
       videoTimedOut = true;
     }, VIDEO_META_TIMEOUT_MS);
+    return {
+      destroy() {
+        clearTimeout(metaTimer);
+      },
+    };
   }
-  onDestroy(() => clearTimeout(metaTimer));
 
   function onVideoMeta() {
     clearTimeout(metaTimer);
@@ -84,18 +90,24 @@
       <div class="spacer" style="width: {$layoutInfo.width}px;"></div>
       {#if $syncMode && $syncClip}
         {#if videoSrc}
-          <!-- svelte-ignore a11y-media-has-caption -->
-          <video
-            bind:this={video}
-            class="clip"
-            class:hidden={$clipDisplayMode !== "video"}
-            src={videoSrc}
-            preload="metadata"
-            muted
-            playsinline
-            on:loadedmetadata={onVideoMeta}
-            on:error={onVideoError}
-          />
+          <!-- Keyed on the probed info object (fresh per `loadSyncClip`), so
+               re-picking the same path remounts the element and re-runs the
+               metadata probe instead of staying in stills. -->
+          {#key $syncClip}
+            <!-- svelte-ignore a11y-media-has-caption -->
+            <video
+              bind:this={video}
+              use:metadataTimeout
+              class="clip"
+              class:hidden={$clipDisplayMode !== "video"}
+              src={videoSrc}
+              preload="metadata"
+              muted
+              playsinline
+              on:loadedmetadata={onVideoMeta}
+              on:error={onVideoError}
+            />
+          {/key}
         {/if}
         {#if $clipDisplayMode === "stills" && $clipFrameImage}
           <img class="clip" src={$clipFrameImage} alt="Clip frame" />
