@@ -1,7 +1,7 @@
 # Sync-mode real-time playback — design
 
 **Date:** 2026-08-31
-**Status:** approved, not yet implemented
+**Status:** implemented (feature/sync-playback)
 **Builds on:** `2026-08-31-gui-sync-offset-design.md` (Sync mode, PR #3).
 
 ## Goal
@@ -42,10 +42,14 @@ uncovered slivers are re-requested.
   playing; mute toggle persisted.
 - Clip seekbar follows the playhead (~10 Hz); dragging seeks and continues.
 - A–B loop: capture marks at current clip time (swap if B < A), ticks on the
-  seekbar, jump to A when `currentTime >= B`; marks + mute persist in session
-  (`sync_loop: {a,b}|null`, `sync_muted`).
+  seekbar, jump to A when `currentTime >= B`. Loop only enables when
+  `b > a + 0.05` (`LOOP_MIN_GAP`) — a zero-width loop would pin the playhead.
+  Marks are per-clip: loading a clip clears them; they persist in session
+  only as complete pairs (`sync_loop: {a,b}|null`) alongside `sync_muted`.
 - Overlay during playback = `<canvas>` (20 fps cadence); on pause the existing
-  full-res `preview_frame` still replaces it.
+  full-res `preview_frame` still replaces it — the canvas lingers (last painted
+  frame, capped by a timeout) until a still rendered *after* the pause arrives,
+  so pausing never flashes a stale overlay.
 - Buffer indicator; "rendering…" hint when the playhead outruns the buffer
   (refill typically < 300 ms).
 - Out of scope: slow-motion, frame-step keys, playback in stills mode.
@@ -56,17 +60,24 @@ uncovered slivers are re-requested.
   to `crates/render/src/pipeline.rs` (public, tests move too); CLI re-imports;
   `rayon` becomes a `render` dependency.
 - New `gui/src-tauri/src/stream.rs`:
-  - `start_overlay_stream(channel, from_seconds, to_seconds, fps, width) -> stream_id`
-  - `stop_overlay_stream(stream_id)`
-  - `start` clones layout + activity (immune to mid-stream reloads), bumps a
-    generation counter, spawns a thread running the parallel pipeline:
-    render → downscale to `width` → PNG → reorder buffer → channel, in order.
-  - Message = 8-byte header (`u32 stream_id`, `u32 frame_index`) + PNG bytes;
-    `activity_t = from + frame_index / fps`; zero-length message = done.
+  - `start_overlay_stream(channel, from_seconds, to_seconds, fps, width) -> StreamHandle {id, from_seconds, to_seconds}`
+    — the returned range is the *clamped* one; the frontend keys frames off
+    this `from`.
+  - `stop_overlay_stream(stream_id)` — id-checked: a stale id (not the active
+    stream) is a no-op, so a late stop can't kill a newer stream.
+  - `start` clones layout + activity (immune to mid-stream reloads), spawns a
+    thread running the parallel pipeline: render → downscale to `width` →
+    PNG → reorder buffer → channel, in order. `TextCtx` is thread-local per
+    rayon worker (font loading is the expensive part).
+  - Message = 8-byte LE header (`u32 stream_id`, `u32 frame_index`) + PNG
+    bytes; `activity_t = from + frame_index / fps`. Done marker:
+    `frame_index == u32::MAX`, empty payload. Error marker:
+    `frame_index == u32::MAX − 1`, payload = UTF-8 message (stream failed
+    mid-render). Cancelled streams just stop — no marker.
   - Cancellation via `AtomicBool` checked per frame; newer `start` cancels the
     old stream. One active stream at a time.
-  - Validation: clamp to activity range; reject `fps > 60`,
-    `width > canvas width`.
+  - Validation: clamp to activity range; cap span at 120 s per request; reject
+    `fps > 60`, `width > canvas width`.
 - Budget: ~30–80 KB/frame at 960 px → 1–2 MB/s at 20 fps; render outruns
   playback ~5×, so a 30 s window fills in ~6 s while 20 fps consumes it.
 - `preview_frame` unchanged (pause path).
@@ -78,13 +89,20 @@ uncovered slivers are re-requested.
   furthest from playhead); `frameFor(activityT)` nearest key;
   `planRequest(playheadT, buffer, {ahead: 30, minAhead: 8})` → next `[from,to]`
   to request, skipping covered ranges (small nudge → sliver back-fill; big
-  seek → fresh window).
+  seek → fresh window). The per-tick decision is
+  `shouldRequest(playheadT, duration, live, buffer, opts)`, which wraps
+  `planRequest` with awareness of the in-flight stream
+  (`LiveStream {id, from, to, done}`): never cancel a healthy stream that
+  covers the playhead or extends contiguously from buffered coverage; request
+  only when the stream finished (and coverage is low) or the playhead escaped
+  its range.
 - `sync-player.ts` `OverlayPlayer`: owns the `Channel`
   (`createImageBitmap(new Blob([png]))` per message → buffer), rAF loop while
   playing: `video.currentTime` → `activityTimeFor` → `frameFor` →
-  `ctx.drawImage`; calls `planRequest` per tick and
-  `startOverlayStream`/`stop` as needed. Offset changes need no special
-  handling — the loop reads `session.clock_offset_seconds` live.
+  `ctx.drawImage`; calls `shouldRequest` per tick and
+  `startOverlayStream`/`stop` as needed; a stream error latches a 2 s
+  re-request backoff. Offset changes need no special handling — the loop
+  reads `session.clock_offset_seconds` live.
 - Stores: `playing`, `loopA`, `loopB`, `loopOn`, buffered-seconds.
 - `PreviewPane`: canvas layer swapped for the overlay `<img>` while playing.
 
@@ -103,3 +121,17 @@ keeps playing. Leaving Sync mode / switching clip / unmount → stop stream,
   steady state / small nudge / big seek / loop wrap.
 - Manual checklist item 11: play with audio, A–B loop a stop-and-go, nudge
   while playing (instant), pause → sharp still.
+
+## Deviations found during execution
+
+- **Planner livelock (caught in review).** The design's `planRequest`-only
+  loop was blind to the in-flight stream: after `start_overlay_stream`
+  resolved but before any frame decoded, coverage was still 0, so the next
+  rAF tick re-planned and cancelled its own stream — repeating at display
+  rate on every cold start, seek, and loop wrap. A first fix (track the live
+  stream, never re-request while it covers the playhead) still livelocked on
+  steady-state *extension* streams, which start at `playheadT + covered`
+  (ahead of the playhead, so "covers the playhead" was false). Fix: the pure
+  `shouldRequest` above — a live, unfinished stream survives if the playhead
+  is inside its range *or* it starts contiguously with buffered coverage;
+  stream errors latch a 2 s re-request backoff.
