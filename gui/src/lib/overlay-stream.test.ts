@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FrameBuffer, planRequest, decodeFrameMsg } from "./overlay-stream";
+import { FrameBuffer, planRequest, shouldRequest, decodeFrameMsg } from "./overlay-stream";
 
 function buf(fps = 20): FrameBuffer<string> {
   return new FrameBuffer<string>(fps, 40); // 40 s cap = 800 frames at 20fps
@@ -137,5 +137,39 @@ describe("decodeFrameMsg", () => {
       done: true,
       error: "short message",
     });
+  });
+});
+
+describe("shouldRequest", () => {
+  const opts = { aheadSeconds: 30, minAheadSeconds: 8 };
+  const dur = 1000;
+
+  it("cold start with no live stream requests a full window", () => {
+    expect(shouldRequest(100, dur, null, buf(), opts)).toEqual({ from: 100, to: 130 });
+  });
+
+  it("waits on a live unfinished stream covering the playhead", () => {
+    const live = { id: 1, from: 100, to: 130, done: false };
+    expect(shouldRequest(100, dur, live, buf(), opts)).toBeNull();
+    // Lookahead extends past live.to, but the stream is still rendering: wait.
+    expect(shouldRequest(129, dur, live, buf(), opts)).toBeNull();
+  });
+
+  it("extends past a finished stream when coverage runs low", () => {
+    const b = buf();
+    for (let k = 2000; k < 2000 + 6 * 20; k++) b.insert(k, "x"); // 100..106s buffered
+    const live = { id: 1, from: 100, to: 106, done: true };
+    expect(shouldRequest(100, dur, live, b, opts)).toEqual({ from: 106, to: 130 });
+  });
+
+  it("re-requests when the playhead escapes the live range", () => {
+    const live = { id: 1, from: 100, to: 130, done: false };
+    expect(shouldRequest(500, dur, live, buf(), opts)).toEqual({ from: 500, to: 530 }); // seek fwd
+    expect(shouldRequest(50, dur, live, buf(), opts)).toEqual({ from: 50, to: 80 }); // seek back
+  });
+
+  it("clamps to the activity end and skips past it", () => {
+    expect(shouldRequest(990, dur, null, buf(), opts)).toEqual({ from: 990, to: 1000 });
+    expect(shouldRequest(1000, dur, null, buf(), opts)).toBeNull();
   });
 });

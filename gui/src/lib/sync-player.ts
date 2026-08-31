@@ -3,27 +3,36 @@ import { Channel } from "@tauri-apps/api/core";
 import { session, activityInfo } from "./stores";
 import { syncClip, syncError, bufferedAhead } from "./sync-stores";
 import { activityTimeFor } from "./sync";
-import { FrameBuffer, planRequest, decodeFrameMsg } from "./overlay-stream";
+import { FrameBuffer, shouldRequest, decodeFrameMsg, type LiveStream } from "./overlay-stream";
 import { startOverlayStream, stopOverlayStream } from "./tauri";
 
 export const STREAM_FPS = 20;
 export const STREAM_WIDTH = 960;
 const PLAN_OPTS = { aheadSeconds: 30, minAheadSeconds: 8 };
+/** After a stream error, wait this long before requesting again. */
+export const ERROR_RETRY_MS = 2000;
 
 /**
  * Streams overlay frames for the playing video and paints them on a canvas.
- * One instance per playback session; `start(video, canvas)` ... `stop()`.
+ * One long-lived instance; call `start(video, canvas)` at the beginning of
+ * each playback session and `stop()` when it ends. A repeated `start()`
+ * supersedes the previous loop.
  */
 export class OverlayPlayer {
   private buffer = new FrameBuffer<ImageBitmap>(STREAM_FPS, 40);
   private raf = 0;
   /** Id of the live stream; -1 = none. Messages from any other id are stale. */
   private streamId = -1;
+  /** The stream the backend is rendering right now (null between streams). */
+  private live: LiveStream | null = null;
   private requesting = false;
   /** Bumped by stop() and each request; invalidates in-flight resolutions. */
   private epoch = 0;
   /** Raw messages held while the current request's handle is unresolved. */
   private pending: ArrayBuffer[] | null = null;
+  /** performance.now() of the last stream error; gates re-requests. */
+  private lastErrorAt = -Infinity;
+  private lastBufferedRounded = 0;
   private video!: HTMLVideoElement;
   private ctx!: CanvasRenderingContext2D;
 
@@ -32,9 +41,14 @@ export class OverlayPlayer {
   }
 
   start(video: HTMLVideoElement, canvas: HTMLCanvasElement): void {
+    if (this.raf) cancelAnimationFrame(this.raf); // supersede a running loop
+    this.raf = 0;
     this.video = video;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      syncError.set("canvas 2d context unavailable");
+      return;
+    }
     this.ctx = ctx;
     const tick = () => {
       this.paint();
@@ -46,13 +60,17 @@ export class OverlayPlayer {
 
   stop(): void {
     cancelAnimationFrame(this.raf);
+    this.raf = 0;
     this.epoch++; // any in-flight request resolution is now stale
+    this.requesting = false;
     if (this.pending) this.pending.length = 0;
     this.pending = null;
+    this.live = null;
     const id = this.streamId;
     this.streamId = -1;
     if (id >= 0) stopOverlayStream(id).catch(() => {});
     this.buffer.clear();
+    this.lastBufferedRounded = 0;
     bufferedAhead.set(0);
   }
 
@@ -81,19 +99,24 @@ export class OverlayPlayer {
       this.ctx.clearRect(0, 0, canvas.width, canvas.height);
       this.ctx.drawImage(frame, 0, 0);
     }
-    bufferedAhead.set(this.buffer.coverageAhead(t));
+    const rounded = Math.round(this.buffer.coverageAhead(t));
+    if (rounded !== this.lastBufferedRounded) {
+      this.lastBufferedRounded = rounded;
+      bufferedAhead.set(rounded);
+    }
     this.buffer.evictAround(t);
   }
 
   private plan(): void {
     if (this.requesting) return;
+    if (performance.now() - this.lastErrorAt < ERROR_RETRY_MS) return;
     const t = this.activityT();
     if (!Number.isFinite(t)) return;
     const dur = get(activityInfo)?.duration_seconds ?? 0;
-    const req = planRequest(t, this.buffer, PLAN_OPTS);
-    if (!req || req.from >= dur) return; // coverage simply ends at the activity end
-    req.to = Math.min(req.to, dur);
+    const req = shouldRequest(t, dur, this.live, this.buffer, PLAN_OPTS);
+    if (!req) return;
     this.requesting = true;
+    this.live = null; // the backend cancels the old stream when this one starts
     const epoch = ++this.epoch;
     const queue: ArrayBuffer[] = [];
     this.pending = queue;
@@ -115,11 +138,19 @@ export class OverlayPlayer {
           return;
         }
         this.streamId = handle.id;
+        this.live = {
+          id: handle.id,
+          from: handle.from_seconds,
+          to: handle.to_seconds,
+          done: false,
+        };
         from = handle.from_seconds;
         for (const data of queue.splice(0)) this.onMessage(data, from);
         this.pending = null;
       })
-      .catch((e) => syncError.set(String(e)))
+      .catch((e) => {
+        if (epoch === this.epoch) syncError.set(String(e));
+      })
       .finally(() => {
         this.requesting = false;
       });
@@ -128,11 +159,16 @@ export class OverlayPlayer {
   private onMessage(data: ArrayBuffer, from: number): void {
     const msg = decodeFrameMsg(data);
     if (msg.streamId !== this.streamId) return; // stale stream (or stopped)
-    if (msg.error) {
-      syncError.set(msg.error);
+    if (msg.done) {
+      // DONE or ERROR marker: the stream is over; let the planner extend.
+      if (this.live && this.live.id === msg.streamId) this.live.done = true;
+      if (msg.error) {
+        this.lastErrorAt = performance.now();
+        if (get(syncError) !== msg.error) syncError.set(msg.error);
+      }
       return;
     }
-    if (msg.done || !msg.png) return; // planner requests more when needed
+    if (!msg.png) return;
     const key = this.buffer.keyFor(from + msg.frameIndex / STREAM_FPS);
     const streamId = msg.streamId;
     createImageBitmap(new Blob([msg.png], { type: "image/png" }))

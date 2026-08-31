@@ -69,6 +69,40 @@ export function planRequest<T>(
   return { from, to: playheadT + opts.aheadSeconds };
 }
 
+/** The stream the player believes the backend is (or was) rendering. */
+export interface LiveStream {
+  id: number;
+  from: number;
+  to: number;
+  /** True once the DONE or ERROR marker arrived. */
+  done: boolean;
+}
+
+/**
+ * Planner that is aware of the in-flight stream: never cancel a healthy
+ * stream that is already rendering what we need; do request when the stream
+ * ended (and coverage is low), or the playhead escaped its range.
+ * Returns the clamped [from, to] to request, or null.
+ */
+export function shouldRequest<T>(
+  playheadT: number,
+  activityDuration: number,
+  live: LiveStream | null,
+  buffer: FrameBuffer<T>,
+  opts: PlanOpts,
+): { from: number; to: number } | null {
+  if (live && !live.done) {
+    // Still rendering: wait as long as the playhead is inside its range,
+    // even if the wanted lookahead extends past live.to (extend on done).
+    const eps = 1 / buffer.fps;
+    if (playheadT >= live.from - eps && playheadT <= live.to) return null;
+    // Playhead escaped (seek/offset nudge): plan a fresh request.
+  }
+  const req = planRequest(playheadT, buffer, opts);
+  if (!req || req.from >= activityDuration) return null;
+  return { from: req.from, to: Math.min(req.to, activityDuration) };
+}
+
 /** `frameIndex` of the end-of-stream marker (empty payload). */
 export const DONE_INDEX = 0xffffffff;
 /** `frameIndex` of the stream-error marker (payload = UTF-8 message). */

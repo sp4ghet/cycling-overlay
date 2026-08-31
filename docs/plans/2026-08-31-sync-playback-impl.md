@@ -816,3 +816,9 @@ Loop jump: in `PreviewPane`, on the video's `timeupdate`: update `clipT.set(vide
 1. `cargo fmt --all -- --check`; `cargo clippy -p cycling-overlay-gui --all-targets` (no new warnings); `cargo test --workspace`; from `gui/`: `npm run format:check`, `npm run check`, `npx vitest run`, `npm run build`, then `git checkout -- gui/build/.gitkeep` from the worktree root.
 2. Launch `cargo tauri dev` for the user's manual walk of checklist item 11 (the human drives it; report ready).
 3. Use superpowers:finishing-a-development-branch — note the branch stacks on PR #3: push and open a PR **based on `feature/gui-sync-offset`**, not `main`.
+
+---
+
+## Deviations
+
+- **Task 5 — planner livelock fix.** The plan's `plan()` sketch was blind to the in-flight stream: after `start_overlay_stream` resolved but before any frame decoded, coverage was still 0, so the next rAF tick re-planned and cancelled its own stream — repeating at display rate on every cold start/seek/loop wrap. Fixed by tracking the live stream (`{ id, from, to, done }`, `done` set on the DONE/ERROR marker) and moving the decision into a pure `shouldRequest(t, dur, live, buffer, opts)` in `overlay-stream.ts` (unit-tested): never re-request while a healthy stream still covers the playhead; request when the stream finished (and coverage is low) or the playhead escaped its range. Stream errors also latch a 2 s re-request backoff (`ERROR_RETRY_MS`).
