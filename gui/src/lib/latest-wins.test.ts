@@ -84,6 +84,24 @@ describe("createLatestWins (serial mode)", () => {
     expect(busy.mock.calls.map((c) => c[0])).toEqual([true, false]);
   });
 
+  it("serial: re-entrant call from setBusy(true) is queued, not dropped", async () => {
+    // A store subscriber reacting to `busy` may issue a new request
+    // synchronously. If `inFlight` isn't assigned before setBusy(true) fires,
+    // that call starts a second drain and its args get lost.
+    const fetch = vi.fn().mockResolvedValue("ok");
+    const apply = vi.fn();
+    let reentered = false;
+    const busy = vi.fn((b: boolean) => {
+      if (b && !reentered) {
+        reentered = true;
+        req(2);
+      }
+    });
+    const req = createLatestWins<[number], string>(fetch, apply, { serial: true, setBusy: busy });
+    await req(1);
+    expect(fetch.mock.calls.map((c) => c[0])).toEqual([1, 2]);
+  });
+
   it("keeps serving after a failed fetch", async () => {
     const fetch = vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValueOnce("ok");
     const apply = vi.fn();

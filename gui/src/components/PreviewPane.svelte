@@ -1,21 +1,127 @@
 <script lang="ts">
-  import { previewImage, previewBusy, layoutInfo } from "../lib/stores";
+  import { onDestroy } from "svelte";
+  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { previewImage, previewBusy, layoutInfo, activityInfo } from "../lib/stores";
+  import {
+    syncMode,
+    syncClip,
+    syncClipPath,
+    clipT,
+    clipDisplayMode,
+    clipFrameImage,
+    syncActivityT,
+  } from "../lib/sync-stores";
+  import { inRange } from "../lib/sync";
+  import { requestClipFrame } from "../lib/clip-frame-dispatcher";
+  import { ffmpegMissing } from "../lib/runtime-stores";
 
   // The inner `.canvas` wrapper is sized to the layout's aspect ratio so
   // the outlined box shows the actual render surface, not the whole pane.
   // The checkerboard lives inside the canvas only — transparent regions
   // inside the rect show the board; area outside the rect is solid dark.
   $: aspect = $layoutInfo ? `${$layoutInfo.width} / ${$layoutInfo.height}` : "16 / 9";
+
+  // In sync mode the overlay is hidden while the clip maps outside the
+  // activity; `requestPreview` still runs (the renderer clamps) so the frame
+  // is fresh once back in range.
+  $: overlayVisible =
+    !$syncMode ||
+    !$syncClip ||
+    ($activityInfo !== null && inRange($syncActivityT, $activityInfo.duration_seconds));
+
+  // Only after a successful probe: `probe_clip` is what grants asset-protocol
+  // scope for the path, so a bare path is not enough to mount the video.
+  $: videoSrc = $syncClip && $syncClipPath ? convertFileSrc($syncClipPath) : null;
+
+  let video: HTMLVideoElement | undefined;
+
+  // Try HTML5 playback; WebView2 often lacks HEVC, in which case the element
+  // errors (or never reports metadata) and we stay in stills mode. Stills is
+  // the default, so a video that never fires `loadedmetadata` needs no state
+  // change - it just stays hidden. The timeout only makes sure a very late
+  // `loadedmetadata` doesn't flip the mode after the user has settled in.
+  const VIDEO_META_TIMEOUT_MS = 3000;
+  let metaTimer: ReturnType<typeof setTimeout> | undefined;
+  let videoTimedOut = false;
+
+  $: armVideoTimeout(videoSrc);
+  function armVideoTimeout(src: string | null) {
+    clearTimeout(metaTimer);
+    videoTimedOut = false;
+    if (!src) return;
+    metaTimer = setTimeout(() => {
+      videoTimedOut = true;
+    }, VIDEO_META_TIMEOUT_MS);
+  }
+  onDestroy(() => clearTimeout(metaTimer));
+
+  function onVideoMeta() {
+    clearTimeout(metaTimer);
+    if (videoTimedOut) return;
+    if (video && video.videoWidth > 0) {
+      clipDisplayMode.set("video");
+      video.currentTime = $clipT;
+    }
+  }
+  function onVideoError() {
+    clearTimeout(metaTimer);
+    // Falling back from video: fetch the still for where the user already is.
+    clipDisplayMode.set("stills");
+    requestClipFrame($clipT, false);
+  }
+  // Keep the (paused) video on the clip time chosen via the seekbar.
+  $: if (video && $clipDisplayMode === "video" && Math.abs(video.currentTime - $clipT) > 0.05) {
+    video.currentTime = $clipT;
+  }
 </script>
 
 <section class="preview" class:busy={$previewBusy}>
   {#if $layoutInfo}
     <div class="canvas" style="aspect-ratio: {aspect};">
-      {#if $previewImage}
-        <img src={$previewImage} alt="Preview frame" />
+      <!-- In-flow, zero-height sizing element: every visible layer is
+           absolutely positioned, so this is what gives the aspect-ratio box
+           its width (capped by the pane) regardless of which layers exist. -->
+      <div class="spacer" style="width: {$layoutInfo.width}px;"></div>
+      {#if $syncMode && $syncClip}
+        {#if videoSrc}
+          <!-- svelte-ignore a11y-media-has-caption -->
+          <video
+            bind:this={video}
+            class="clip"
+            class:hidden={$clipDisplayMode !== "video"}
+            src={videoSrc}
+            preload="metadata"
+            muted
+            playsinline
+            on:loadedmetadata={onVideoMeta}
+            on:error={onVideoError}
+          />
+        {/if}
+        {#if $clipDisplayMode === "stills" && $clipFrameImage}
+          <img class="clip" src={$clipFrameImage} alt="Clip frame" />
+        {/if}
+      {/if}
+      {#if $previewImage && overlayVisible}
+        <img class="overlay" src={$previewImage} alt="Preview frame" />
+      {/if}
+      {#if $syncMode && $syncClip && !overlayVisible}
+        <div class="hint">clip time is outside the activity</div>
       {/if}
     </div>
-    <div class="caption">{$layoutInfo.width} × {$layoutInfo.height}</div>
+    <div class="caption">
+      <span>{$layoutInfo.width} × {$layoutInfo.height}</span>
+      <label
+        class="toggle"
+        title={$ffmpegMissing ? "ffmpeg/ffprobe required" : "Compare against a clip"}
+      >
+        <input
+          type="checkbox"
+          bind:checked={$syncMode}
+          disabled={!$activityInfo || $ffmpegMissing}
+        />
+        Sync
+      </label>
+    </div>
   {:else}
     <div class="empty">Load an activity and layout to see a preview.</div>
   {/if}
@@ -34,6 +140,7 @@
     background: #111;
   }
   .canvas {
+    position: relative;
     max-width: 100%;
     max-height: 100%;
     display: flex;
@@ -51,16 +158,49 @@
       10px -10px,
       -10px 0;
   }
-  .canvas img {
+  .spacer {
+    max-width: 100%;
+    height: 0;
+  }
+  .canvas .clip,
+  .canvas .overlay {
     width: 100%;
     height: 100%;
     object-fit: contain;
     display: block;
   }
+  .overlay,
+  .clip {
+    position: absolute;
+    inset: 0;
+  }
+  .hidden {
+    display: none;
+  }
+  .hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #f99;
+    background: rgba(0, 0, 0, 0.4);
+    font-size: 0.9rem;
+  }
   .caption {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
     font-size: 0.75rem;
     color: #666;
     font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+  }
+  .toggle {
+    display: flex;
+    gap: 0.3rem;
+    align-items: center;
+    cursor: pointer;
+    color: #aaa;
   }
   .empty {
     color: #888;

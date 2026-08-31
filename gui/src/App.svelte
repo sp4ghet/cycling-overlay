@@ -5,6 +5,8 @@
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import PreviewPane from "./components/PreviewPane.svelte";
   import Seekbar from "./components/Seekbar.svelte";
+  import SyncStrip from "./components/SyncStrip.svelte";
+  import ClipSeekbar from "./components/ClipSeekbar.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import ExportFooter from "./components/ExportFooter.svelte";
   import StartupBanner from "./components/StartupBanner.svelte";
@@ -22,8 +24,11 @@
   import { requestPreview } from "./lib/preview-dispatcher";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
+  import { syncMode, syncClip, syncActivityT, syncError } from "./lib/sync-stores";
+  import { loadSyncClip } from "./lib/sync-actions";
 
   let layoutError: string | null = null;
+  // Tauri event unlisteners and store unsubscribers, all released on destroy.
   const unlistens: UnlistenFn[] = [];
 
   onMount(async () => {
@@ -73,6 +78,17 @@
         session.update((cur) => ({ ...cur, layout_path: null }));
       }
     }
+    // The clip is re-probed rather than reused: `probe_clip` is also what
+    // grants asset-protocol scope for its path. Sync mode stays off; ticking
+    // it shows the restored clip and offset.
+    if (s.sync_clip_path && get(activityInfo)) {
+      await loadSyncClip(s.sync_clip_path);
+      const err = get(syncError);
+      if (err) {
+        restoreErrors.push(`sync clip ${s.sync_clip_path} (${err})`);
+        session.update((cur) => ({ ...cur, sync_clip_path: null }));
+      }
+    }
     if (restoreErrors.length > 0) {
       loadError.set(`Could not restore previous session: ${restoreErrors.join("; ")}`);
     }
@@ -101,7 +117,37 @@
     const u2 = await onLayoutError((msg) => {
       layoutError = msg;
     });
-    unlistens.push(u1, u2);
+
+    // Sync mode: the overlay follows the activity time implied by
+    // (clip, clipT, offset). Out-of-range times still render (the renderer
+    // clamps; PreviewPane hides the overlay) so the frame is fresh once back
+    // in range.
+    const canPreview = () => get(activityInfo) !== null && get(layoutInfo) !== null;
+    const unsubSyncT = syncActivityT.subscribe((t) => {
+      if (get(syncMode) && get(syncClip) && Number.isFinite(t) && canPreview()) {
+        previewT.set(t);
+        requestPreview(t);
+      }
+    });
+    // `syncActivityT` doesn't depend on `syncMode`, so toggling needs its own
+    // hook: on → jump to the sync time; off → back to the activity start.
+    // Svelte invokes the subscriber immediately; that initial call is skipped
+    // since the restore block above already rendered the first frame.
+    let syncModeInitial = true;
+    const unsubSyncMode = syncMode.subscribe((on) => {
+      if (syncModeInitial) {
+        syncModeInitial = false;
+        return;
+      }
+      if (!canPreview()) return;
+      const t = on ? get(syncActivityT) : (get(session).from_seconds ?? 0);
+      if (on && !get(syncClip)) return;
+      if (Number.isFinite(t)) {
+        previewT.set(t);
+        requestPreview(t);
+      }
+    });
+    unlistens.push(u1, u2, unsubSyncT, unsubSyncMode);
   });
 
   onDestroy(() => {
@@ -149,7 +195,12 @@
   <div class="app">
     <main class="main">
       <PreviewPane />
-      <Seekbar />
+      {#if $syncMode}
+        <SyncStrip />
+        <ClipSeekbar />
+      {:else}
+        <Seekbar />
+      {/if}
     </main>
     <Sidebar />
     <ExportFooter />

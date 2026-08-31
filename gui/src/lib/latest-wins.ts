@@ -57,7 +57,6 @@ export function createLatestWins<A extends unknown[], R>(
   let pending: A | null = null;
 
   async function drain(): Promise<void> {
-    opts.setBusy?.(true);
     try {
       while (pending) {
         const args = pending;
@@ -72,7 +71,15 @@ export function createLatestWins<A extends unknown[], R>(
 
   return (...args: A) => {
     pending = args;
-    if (!inFlight) inFlight = drain();
+    if (!inFlight) {
+      // Assign `inFlight` before signalling busy: a subscriber reacting to
+      // busy=true may re-enter synchronously, and must see the drain as
+      // already running so its args are queued rather than starting a second
+      // drain that swallows them. `drain` runs synchronously up to its first
+      // await, so the first `pending` is consumed before `setBusy` is called.
+      inFlight = drain();
+      opts.setBusy?.(true);
+    }
     return inFlight;
   };
 }
