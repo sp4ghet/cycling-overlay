@@ -33,6 +33,10 @@
     clipDragging,
     clipDisplayMode,
     clipFrameImage,
+    videoAvailable,
+    playing,
+    loopA,
+    loopB,
   } from "./lib/sync-stores";
   import { loadSyncClip } from "./lib/sync-actions";
   import { requestClipFrame } from "./lib/clip-frame-dispatcher";
@@ -52,6 +56,13 @@
         s = { ...s, codec: "prores4444" };
       }
       session.set(s);
+      // Hydrate A–B loop marks. `loopOn` is never auto-enabled on restore —
+      // a hand-edited session file with degenerate marks (b <= a + gap) must
+      // not pin the playhead; SyncStrip's guard keeps such a pair disabled.
+      if (s.sync_loop) {
+        loopA.set(s.sync_loop.a);
+        loopB.set(s.sync_loop.b);
+      }
     } catch (e) {
       console.error("session_load failed:", e);
       return;
@@ -136,6 +147,10 @@
     // in range. Downscaled while the clip seekbar is dragged.
     const canPreview = () => get(activityInfo) !== null && get(layoutInfo) !== null;
     function renderSync() {
+      // During playback the canvas owns the overlay; `clipT` ticks at ~10 Hz
+      // and must not trigger a still render per tick. The `playing`
+      // subscription below restores the sharp still once playback ends.
+      if (get(playing)) return;
       if (!get(syncMode) || !get(syncClip) || !canPreview()) return;
       const t = get(syncActivityT);
       if (!Number.isFinite(t)) return;
@@ -174,7 +189,12 @@
         requestPreview(t);
       }
     });
-    unlistens.push(u1, u2, unsubSyncT, unsubDrag, unsubLayout, unsubSyncMode);
+    // Playback end: the canvas layer goes away; re-request the sharp
+    // full-res still at wherever the playhead stopped.
+    const unsubPlaying = playing.subscribe((p) => {
+      if (!p) renderSync();
+    });
+    unlistens.push(u1, u2, unsubSyncT, unsubDrag, unsubLayout, unsubSyncMode, unsubPlaying);
   });
 
   onDestroy(() => {
@@ -198,7 +218,28 @@
       .then(() => ffmpegMissing.set(false))
       .catch(() => ffmpegMissing.set(true));
   }
+
+  // Space toggles sync playback (mirroring the transport's Play button), but
+  // never while typing in a field, and only when the transport is shown
+  // (sync mode, decodable video, video display mode).
+  function isEditable(t: EventTarget | null): boolean {
+    return (
+      t instanceof HTMLElement &&
+      (["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || t.isContentEditable)
+    );
+  }
+  function onKey(e: KeyboardEvent) {
+    if (e.code !== "Space") return;
+    if (!get(syncMode) || !get(videoAvailable) || get(clipDisplayMode) !== "video") return;
+    if (isEditable(e.target)) return;
+    // Also swallows the browser's space-activation of a focused button, so a
+    // click on Play followed by Space doesn't double-toggle.
+    e.preventDefault();
+    playing.update((p) => !p);
+  }
 </script>
+
+<svelte:window on:keydown={onKey} />
 
 <div class="root">
   {#if $ffmpegMissing}

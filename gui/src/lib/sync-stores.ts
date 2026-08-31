@@ -45,3 +45,9 @@ export const loopB: Writable<number | null> = writable(null);
 export const loopOn: Writable<boolean> = writable(false);
 /** Seconds of overlay frames buffered ahead of the playhead. */
 export const bufferedAhead: Writable<number> = writable(0);
+/**
+ * The mounted sync `<video>` element (registered by PreviewPane's
+ * `use:registerVideo` action), null while unmounted. Lets SyncStrip and
+ * ClipSeekbar read/seek the playhead without prop-drilling.
+ */
+export const videoEl: Writable<HTMLVideoElement | null> = writable(null);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { get } from "svelte/store";
   import { open } from "@tauri-apps/plugin-dialog";
   import { session } from "../lib/stores";
   import {
@@ -9,6 +10,12 @@
     videoAvailable,
     syncError,
     syncActivityT,
+    playing,
+    loopA,
+    loopB,
+    loopOn,
+    bufferedAhead,
+    videoEl,
   } from "../lib/sync-stores";
   import { loadSyncClip } from "../lib/sync-actions";
   import { requestClipFrame } from "../lib/clip-frame-dispatcher";
@@ -16,6 +23,8 @@
   import { formatTimeSpec } from "../lib/time";
 
   const STEPS = [-10, -1, -0.1, 0.1, 1, 10];
+  /** A loop needs at least this much room between the marks to be enabled. */
+  const LOOP_MIN_GAP = 0.05;
   let copied = false;
 
   $: offset = $session.clock_offset_seconds;
@@ -51,6 +60,7 @@
   function toggleDisplayMode() {
     if (!$videoAvailable) return;
     if ($clipDisplayMode === "video") {
+      playing.set(false); // stills can't play; end any running playback first
       clipDisplayMode.set("stills");
       requestClipFrame($clipT, false);
     } else {
@@ -68,6 +78,45 @@
   }
   function fmtSigned(t: number): string {
     return (t < 0 ? "-" : "") + formatTimeSpec(Math.abs(t));
+  }
+
+  // ---- Playback transport -------------------------------------------------
+  // The strip only flips stores; PreviewPane owns the elements and reacts to
+  // `playing` (play/pause the video, start/stop the canvas player).
+  function togglePlay() {
+    playing.update((p) => !p);
+  }
+  function toggleMute() {
+    session.update((s) => ({ ...s, sync_muted: !s.sync_muted }));
+  }
+  /** The live playhead: the mounted video when present, else the seekbar. */
+  function currentClipTime(): number {
+    return get(videoEl)?.currentTime ?? get(clipT);
+  }
+  // Marks are always stored (swapped into order if reversed), but a pair too
+  // close together (b <= a + LOOP_MIN_GAP) never enables the loop — a jump on
+  // such a pair would pin the playhead. Only a valid pair is persisted.
+  function storeMarks(a: number | null, b: number | null) {
+    if (a != null && b != null && a > b) [a, b] = [b, a];
+    loopA.set(a);
+    loopB.set(b);
+    if (!(a != null && b != null && b > a + LOOP_MIN_GAP)) loopOn.set(false);
+    session.update((s) => ({
+      ...s,
+      sync_loop: a != null && b != null ? { a, b } : null,
+    }));
+  }
+  function setA() {
+    storeMarks(currentClipTime(), get(loopB));
+  }
+  function setB() {
+    storeMarks(get(loopA), currentClipTime());
+  }
+  function clearLoop() {
+    loopOn.set(false);
+    loopA.set(null);
+    loopB.set(null);
+    session.update((s) => ({ ...s, sync_loop: null }));
   }
 </script>
 
@@ -94,6 +143,37 @@
       <span class="meta">Pick a clip to compare against the overlay.</span>
     {/if}
   </div>
+  {#if $clipDisplayMode === "video" && $videoAvailable}
+    <div class="row">
+      <button on:click={togglePlay}>{$playing ? "Pause" : "Play"}</button>
+      <button on:click={toggleMute} aria-label={$session.sync_muted ? "Unmute" : "Mute"}>
+        {$session.sync_muted ? "🔇" : "🔊"}
+      </button>
+      <span class="label">A</span>
+      <button class="nudge" on:click={setA} aria-label="Set loop start">set</button>
+      {#if $loopA != null}<span class="mark">{formatTimeSpec($loopA)}</span>{/if}
+      <span class="label">B</span>
+      <button class="nudge" on:click={setB} aria-label="Set loop end">set</button>
+      {#if $loopB != null}<span class="mark">{formatTimeSpec($loopB)}</span>{/if}
+      <button
+        class="nudge"
+        on:click={() => loopOn.update((v) => !v)}
+        disabled={$loopA == null || $loopB == null || $loopB <= $loopA + LOOP_MIN_GAP}
+        aria-label="Toggle A-B loop"
+      >
+        loop {$loopOn ? "on" : "off"}
+      </button>
+      <button
+        class="nudge"
+        on:click={clearLoop}
+        disabled={$loopA == null && $loopB == null}
+        aria-label="Clear loop marks"
+      >
+        clear
+      </button>
+      {#if $playing}<span class="meta">buffered {$bufferedAhead.toFixed(0)}s</span>{/if}
+    </div>
+  {/if}
   <div class="row">
     <span class="label">Clock offset</span>
     {#each STEPS.slice(0, 3) as s}
@@ -170,6 +250,10 @@
   .nudge {
     padding: 0.1rem 0.4rem;
     font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+  }
+  .mark {
+    font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+    color: #9d9;
   }
   .offset {
     width: 5.5rem;

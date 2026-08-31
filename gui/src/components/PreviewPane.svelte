@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
+  import { get } from "svelte/store";
   import { convertFileSrc } from "@tauri-apps/api/core";
-  import { previewImage, previewBusy, layoutInfo, activityInfo } from "../lib/stores";
+  import { previewImage, previewBusy, layoutInfo, activityInfo, session } from "../lib/stores";
   import {
     syncMode,
     syncClip,
@@ -10,10 +12,18 @@
     clipFrameImage,
     videoAvailable,
     syncActivityT,
+    syncError,
+    playing,
+    loopA,
+    loopB,
+    loopOn,
+    bufferedAhead,
+    videoEl,
   } from "../lib/sync-stores";
   import { inRange } from "../lib/sync";
   import { requestClipFrame } from "../lib/clip-frame-dispatcher";
   import { ffmpegMissing } from "../lib/runtime-stores";
+  import { OverlayPlayer } from "../lib/sync-player";
 
   // The inner `.canvas` wrapper is sized to the layout's aspect ratio so
   // the outlined box shows the actual render surface, not the whole pane.
@@ -62,6 +72,19 @@
     };
   }
 
+  // Publishes the mounted <video> so SyncStrip (A/B set) and ClipSeekbar
+  // (seek-while-playing) can reach the playhead. Unmount — clip remount via
+  // `{#key}`, Sync off — also ends any running playback.
+  function registerVideo(el: HTMLVideoElement) {
+    videoEl.set(el);
+    return {
+      destroy() {
+        videoEl.set(null);
+        playing.set(false);
+      },
+    };
+  }
+
   function onVideoMeta() {
     clearTimeout(metaTimer);
     if (videoTimedOut || !video || video.videoWidth === 0) return;
@@ -83,10 +106,69 @@
     // In stills mode already, the current still stays valid.
     if (wasVideo) requestClipFrame($clipT, false);
   }
-  // Keep the (paused) video on the clip time chosen via the seekbar.
-  $: if (video && $clipDisplayMode === "video" && Math.abs(video.currentTime - $clipT) > 0.05) {
+  // Keep the (paused) video on the clip time chosen via the seekbar. During
+  // playback the video drives `clipT` (see onTimeUpdate), not the reverse.
+  $: if (
+    video &&
+    !$playing &&
+    $clipDisplayMode === "video" &&
+    Math.abs(video.currentTime - $clipT) > 0.05
+  ) {
     video.currentTime = $clipT;
   }
+
+  // ---- Sync playback ------------------------------------------------------
+  // One long-lived player; `playing` is the single source of truth. Any path
+  // that clears it (Pause button, Space, the video element firing `pause` or
+  // `ended` on its own, video unmount) lands in the reactive block below,
+  // which pauses the element and stops the canvas player.
+  const player = new OverlayPlayer();
+  let canvasEl: HTMLCanvasElement | undefined;
+
+  $: if ($playing && video && canvasEl) {
+    // On the tick where `playing` flips true the canvas isn't mounted yet;
+    // its `bind:this` re-runs this block, so start happens one flush later.
+    player.start(video, canvasEl);
+    video.play().catch((e) => {
+      syncError.set(`playback failed: ${e}`);
+      playing.set(false);
+    });
+  } else if (!$playing) {
+    video?.pause();
+    player.stop();
+  }
+
+  function onVideoPause() {
+    playing.set(false);
+  }
+
+  // While playing the video drives `clipT` so the seekbar follows, throttled
+  // to ~10 Hz. Each set re-derives `syncActivityT`, but App's subscriber is a
+  // no-op during playback (renderSync guards on `playing`) — the canvas owns
+  // the overlay; no per-tick still renders. The A→B jump only fires for a
+  // valid pair (b > a + 0.05) so degenerate marks can't pin the playhead.
+  const TIMEUPDATE_THROTTLE_MS = 100;
+  let lastClipTPush = 0;
+  function onTimeUpdate() {
+    if (!video || !$playing) return;
+    const a = get(loopA);
+    const b = get(loopB);
+    if (get(loopOn) && a != null && b != null && b > a + 0.05 && video.currentTime >= b) {
+      video.currentTime = a;
+      clipT.set(a);
+      lastClipTPush = performance.now();
+      return;
+    }
+    const now = performance.now();
+    if (now - lastClipTPush < TIMEUPDATE_THROTTLE_MS) return;
+    lastClipTPush = now;
+    clipT.set(video.currentTime);
+  }
+
+  onDestroy(() => {
+    playing.set(false);
+    player.stop();
+  });
 </script>
 
 <section class="preview" class:busy={$previewBusy}>
@@ -106,26 +188,38 @@
             <video
               bind:this={video}
               use:metadataTimeout
+              use:registerVideo
               class="clip"
               class:hidden={$clipDisplayMode !== "video"}
               src={videoSrc}
-              preload="metadata"
-              muted
+              preload={$videoAvailable ? "auto" : "metadata"}
+              muted={$playing ? $session.sync_muted : true}
               playsinline
               on:loadedmetadata={onVideoMeta}
               on:error={onVideoError}
+              on:timeupdate={onTimeUpdate}
+              on:pause={onVideoPause}
+              on:ended={onVideoPause}
             />
           {/key}
         {/if}
         {#if $clipDisplayMode === "stills" && $clipFrameImage}
           <img class="clip" src={$clipFrameImage} alt="Clip frame" />
         {/if}
+        {#if $playing}
+          <!-- Live overlay during playback: above the video layer, replacing
+               the full-res still <img> below while it runs. -->
+          <canvas class="clip-canvas" bind:this={canvasEl}></canvas>
+        {/if}
       {/if}
-      {#if $previewImage && overlayVisible}
+      {#if $previewImage && overlayVisible && !$playing}
         <img class="overlay" src={$previewImage} alt="Preview frame" />
       {/if}
       {#if $syncMode && $syncClip && !overlayVisible}
         <div class="hint">clip time is outside the activity</div>
+      {/if}
+      {#if $playing && $bufferedAhead === 0}
+        <div class="hint">rendering…</div>
       {/if}
     </div>
     <div class="caption">
@@ -187,6 +281,7 @@
     height: 0;
   }
   .canvas .clip,
+  .canvas .clip-canvas,
   .canvas .overlay {
     width: 100%;
     height: 100%;
@@ -194,7 +289,8 @@
     display: block;
   }
   .overlay,
-  .clip {
+  .clip,
+  .clip-canvas {
     position: absolute;
     inset: 0;
   }
