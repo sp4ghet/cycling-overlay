@@ -67,6 +67,9 @@ impl ReorderBuffer {
     pub fn len(&self) -> usize {
         self.map.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
     pub fn is_full(&self) -> bool {
         self.map.len() >= self.cap
     }
@@ -132,6 +135,7 @@ mod tests {
         assert_eq!(flushed, vec![vec![3], vec![4]]);
         assert_eq!(r.next_expected(), 5);
         assert_eq!(r.len(), 0);
+        assert!(r.is_empty());
     }
 
     #[test]
