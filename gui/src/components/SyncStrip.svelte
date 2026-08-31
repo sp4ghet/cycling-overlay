@@ -4,11 +4,14 @@
   import {
     syncClip,
     syncClipPath,
+    clipT,
     clipDisplayMode,
+    videoAvailable,
     syncError,
     syncActivityT,
   } from "../lib/sync-stores";
   import { loadSyncClip } from "../lib/sync-actions";
+  import { requestClipFrame } from "../lib/clip-frame-dispatcher";
   import { formatOffsetArg, stepOffset } from "../lib/sync";
   import { formatTimeSpec } from "../lib/time";
 
@@ -38,8 +41,21 @@
     setOffset(stepOffset(offset, step));
   }
   function onOffsetInput(e: Event) {
-    const v = Number((e.target as HTMLInputElement).value);
+    const el = e.target as HTMLInputElement;
+    const v = el.valueAsNumber;
     if (Number.isFinite(v)) setOffset(v);
+    else el.value = String(offset); // NaN (empty/garbage): keep the current offset
+  }
+  // Escape hatch for a <video> that "loads" but decodes black: flip to stills.
+  // Only meaningful once the element reported metadata for this clip.
+  function toggleDisplayMode() {
+    if (!$videoAvailable) return;
+    if ($clipDisplayMode === "video") {
+      clipDisplayMode.set("stills");
+      requestClipFrame($clipT, false);
+    } else {
+      clipDisplayMode.set("video");
+    }
   }
   async function copyArg() {
     try {
@@ -61,7 +77,14 @@
     {#if $syncClip}
       <span class="name" title={$syncClipPath}>{fileName}</span>
       <span class="meta">starts {$syncClip.creation_time_utc}</span>
-      <span class="badge">{$clipDisplayMode}</span>
+      <button
+        class="badge"
+        disabled={!$videoAvailable}
+        title={$videoAvailable
+          ? `Switch to ${$clipDisplayMode === "video" ? "stills" : "video"}`
+          : "Stills via ffmpeg (video not decodable here)"}
+        on:click={toggleDisplayMode}>{$clipDisplayMode}</button
+      >
       {#if $syncClip.video_codec}
         <span class="meta"
           >{$syncClip.video_codec}{$syncClip.pix_fmt ? ` / ${$syncClip.pix_fmt}` : ""}</span
@@ -129,9 +152,16 @@
   .badge {
     background: #345;
     color: #cde;
+    border: 0;
     padding: 0 0.4rem;
     border-radius: 3px;
+    font: inherit;
     font-size: 0.75rem;
+    cursor: pointer;
+  }
+  .badge:disabled {
+    cursor: default;
+    opacity: 0.8;
   }
   .label {
     color: #aaa;

@@ -24,12 +24,24 @@
   import { requestPreview } from "./lib/preview-dispatcher";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
-  import { syncMode, syncClip, syncActivityT, syncError } from "./lib/sync-stores";
+  import {
+    syncMode,
+    syncClip,
+    syncActivityT,
+    syncError,
+    clipT,
+    clipDragging,
+    clipDisplayMode,
+    clipFrameImage,
+  } from "./lib/sync-stores";
   import { loadSyncClip } from "./lib/sync-actions";
+  import { requestClipFrame } from "./lib/clip-frame-dispatcher";
 
   let layoutError: string | null = null;
   // Tauri event unlisteners and store unsubscribers, all released on destroy.
   const unlistens: UnlistenFn[] = [];
+  /** Overlay width while the clip seekbar is dragged (same as Seekbar.svelte). */
+  const DRAG_WIDTH = 800;
 
   onMount(async () => {
     let s;
@@ -65,7 +77,8 @@
         activityInfo.set(info);
       } catch (e) {
         restoreErrors.push(`activity ${s.input_path} (${e})`);
-        session.update((cur) => ({ ...cur, input_path: null }));
+        // The clip is meaningless without the activity it maps onto.
+        session.update((cur) => ({ ...cur, input_path: null, sync_clip_path: null }));
       }
     }
     if (s.layout_path) {
@@ -80,9 +93,10 @@
     }
     // The clip is re-probed rather than reused: `probe_clip` is also what
     // grants asset-protocol scope for its path. Sync mode stays off; ticking
-    // it shows the restored clip and offset.
+    // it shows the restored clip and offset (the first still is fetched then,
+    // not here - no 4K extract on the startup path).
     if (s.sync_clip_path && get(activityInfo)) {
-      await loadSyncClip(s.sync_clip_path);
+      await loadSyncClip(s.sync_clip_path, { fetchFrame: false });
       const err = get(syncError);
       if (err) {
         restoreErrors.push(`sync clip ${s.sync_clip_path} (${err})`);
@@ -121,33 +135,48 @@
     // Sync mode: the overlay follows the activity time implied by
     // (clip, clipT, offset). Out-of-range times still render (the renderer
     // clamps; PreviewPane hides the overlay) so the frame is fresh once back
-    // in range.
+    // in range. Downscaled while the clip seekbar is dragged.
     const canPreview = () => get(activityInfo) !== null && get(layoutInfo) !== null;
-    const unsubSyncT = syncActivityT.subscribe((t) => {
-      if (get(syncMode) && get(syncClip) && Number.isFinite(t) && canPreview()) {
-        previewT.set(t);
-        requestPreview(t);
-      }
+    function renderSync() {
+      if (!get(syncMode) || !get(syncClip) || !canPreview()) return;
+      const t = get(syncActivityT);
+      if (!Number.isFinite(t)) return;
+      previewT.set(t);
+      requestPreview(t, get(clipDragging) ? DRAG_WIDTH : undefined);
+    }
+    const unsubSyncT = syncActivityT.subscribe(() => renderSync());
+    // Release: re-request full-res at the final position.
+    const unsubDrag = clipDragging.subscribe((dragging) => {
+      if (!dragging) renderSync();
     });
+    // `derived` dedupes equal numbers, so a layout (re)load doesn't re-emit
+    // `syncActivityT`; re-render explicitly.
+    const unsubLayout = layoutInfo.subscribe(() => renderSync());
     // `syncActivityT` doesn't depend on `syncMode`, so toggling needs its own
-    // hook: on → jump to the sync time; off → back to the activity start.
+    // hook: on -> jump to the sync time; off -> back where the user was.
     // Svelte invokes the subscriber immediately; that initial call is skipped
     // since the restore block above already rendered the first frame.
     let syncModeInitial = true;
+    let preSyncT = get(session).from_seconds ?? 0;
     const unsubSyncMode = syncMode.subscribe((on) => {
       if (syncModeInitial) {
         syncModeInitial = false;
         return;
       }
-      if (!canPreview()) return;
-      const t = on ? get(syncActivityT) : (get(session).from_seconds ?? 0);
-      if (on && !get(syncClip)) return;
-      if (Number.isFinite(t)) {
+      if (on) {
+        preSyncT = get(previewT);
+        // First still is fetched lazily (restore skips it).
+        if (get(syncClip) && get(clipDisplayMode) === "stills" && get(clipFrameImage) === null) {
+          requestClipFrame(get(clipT), false);
+        }
+        renderSync();
+      } else if (canPreview()) {
+        const t = Number.isFinite(preSyncT) ? preSyncT : (get(session).from_seconds ?? 0);
         previewT.set(t);
         requestPreview(t);
       }
     });
-    unlistens.push(u1, u2, unsubSyncT, unsubSyncMode);
+    unlistens.push(u1, u2, unsubSyncT, unsubDrag, unsubLayout, unsubSyncMode);
   });
 
   onDestroy(() => {

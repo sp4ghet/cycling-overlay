@@ -17,6 +17,10 @@ export type ClipDisplayMode = "video" | "stills";
 export const clipDisplayMode: Writable<ClipDisplayMode> = writable("stills");
 export const clipFrameImage: Writable<string | null> = writable(null);
 export const clipFrameBusy: Writable<boolean> = writable(false);
+/** True while the clip seekbar thumb is held; overlay renders downscaled meanwhile. */
+export const clipDragging: Writable<boolean> = writable(false);
+/** True once the <video> element reported metadata for the current clip (badge toggle enabled). */
+export const videoAvailable: Writable<boolean> = writable(false);
 export const syncError: Writable<string | null> = writable(null);
 
 /** Activity-relative time implied by (clip, clipT, offset); NaN when no clip/activity. */

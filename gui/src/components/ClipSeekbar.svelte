@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { syncClip, clipT, clipDisplayMode } from "../lib/sync-stores";
+  import { syncClip, clipT, clipDisplayMode, clipDragging } from "../lib/sync-stores";
   import { requestClipFrame } from "../lib/clip-frame-dispatcher";
   import { formatTimeSpec } from "../lib/time";
 
@@ -8,22 +8,37 @@
   let dragging = false;
   const THROTTLE_MS = 100;
   let lastTick = 0;
+  /** Newest thumb position seen during a drag; committed on release. */
+  let latest: number | null = null;
 
+  // `clipT` drives `syncActivityT` -> an overlay render per change, plus a
+  // still extract in stills mode, so while dragging it's committed at most
+  // every THROTTLE_MS (same discipline as Seekbar.svelte). Non-drag input
+  // (keyboard) commits immediately.
   function onInput(e: Event) {
     const v = Number((e.target as HTMLInputElement).value);
-    clipT.set(v);
-    if ($clipDisplayMode !== "stills" || !dragging) return;
+    if (!dragging) {
+      clipT.set(v);
+      return;
+    }
+    latest = v;
     const now = performance.now();
     if (now - lastTick < THROTTLE_MS) return;
     lastTick = now;
-    requestClipFrame(v, true);
+    clipT.set(v);
+    if ($clipDisplayMode === "stills") requestClipFrame(v, true);
   }
   function onDown() {
     dragging = true;
+    latest = null;
+    clipDragging.set(true);
   }
   function onUp() {
     if (!dragging) return;
     dragging = false;
+    if (latest !== null) clipT.set(latest);
+    // Cleared after the final clipT so App re-requests the overlay full-res.
+    clipDragging.set(false);
     if ($clipDisplayMode === "stills") requestClipFrame($clipT, false);
   }
 </script>

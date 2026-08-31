@@ -8,6 +8,7 @@
     clipT,
     clipDisplayMode,
     clipFrameImage,
+    videoAvailable,
     syncActivityT,
   } from "../lib/sync-stores";
   import { inRange } from "../lib/sync";
@@ -63,17 +64,24 @@
 
   function onVideoMeta() {
     clearTimeout(metaTimer);
-    if (videoTimedOut) return;
-    if (video && video.videoWidth > 0) {
+    if (videoTimedOut || !video || video.videoWidth === 0) return;
+    video.currentTime = $clipT;
+    // First successful load for this clip: prefer video. A remount of the
+    // same clip (Sync off/on) keeps whatever mode the user picked via the
+    // badge toggle in SyncStrip.
+    if (!$videoAvailable) {
+      videoAvailable.set(true);
       clipDisplayMode.set("video");
-      video.currentTime = $clipT;
     }
   }
   function onVideoError() {
     clearTimeout(metaTimer);
-    // Falling back from video: fetch the still for where the user already is.
+    videoAvailable.set(false);
+    const wasVideo = $clipDisplayMode === "video";
     clipDisplayMode.set("stills");
-    requestClipFrame($clipT, false);
+    // Falling back from video: fetch the still for where the user already is.
+    // In stills mode already, the current still stays valid.
+    if (wasVideo) requestClipFrame($clipT, false);
   }
   // Keep the (paused) video on the clip time chosen via the seekbar.
   $: if (video && $clipDisplayMode === "video" && Math.abs(video.currentTime - $clipT) > 0.05) {
