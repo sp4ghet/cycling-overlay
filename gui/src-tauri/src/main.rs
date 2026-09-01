@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod binary;
+mod clip;
 mod export;
 mod laps;
 mod preview;
@@ -27,6 +28,8 @@ fn main() {
             session::session_save,
             binary::probe_ffmpeg,
             binary::probe_cli,
+            clip::probe_clip,
+            clip::clip_frame,
             state::load_activity,
             state::load_layout,
             state::set_laps,

@@ -67,6 +67,7 @@ impl AppState {
 #[derive(Serialize)]
 pub struct ActivityInfo {
     pub duration_seconds: f64,
+    pub start_time_utc: String,
     pub sample_count: usize,
     pub metrics_present: Vec<String>,
 }
@@ -94,6 +95,7 @@ pub fn load_activity(state: tauri::State<AppState>, path: PathBuf) -> Result<Act
     activity.prepare();
 
     let duration_seconds = activity.duration().as_secs_f64();
+    let start_time_utc = crate::clip::fmt_utc(activity.start_time);
     let sample_count = activity.samples.len();
     let metrics_present: Vec<String> = activity::Metric::ALL
         .iter()
@@ -104,6 +106,7 @@ pub fn load_activity(state: tauri::State<AppState>, path: PathBuf) -> Result<Act
     state.set_activity(activity, path);
     Ok(ActivityInfo {
         duration_seconds,
+        start_time_utc,
         sample_count,
         metrics_present,
     })

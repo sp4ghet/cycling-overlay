@@ -13,6 +13,8 @@ const base: SessionState = {
   to_seconds: 10,
   cli_path_override: null,
   ffmpeg_path_override: null,
+  sync_clip_path: null,
+  clock_offset_seconds: 0,
   laps: [],
 };
 

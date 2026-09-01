@@ -21,7 +21,10 @@
         "resizable": true
       }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null,
+      "assetProtocol": { "enable": true }
+    }
   },
   "bundle": {
     "active": true,

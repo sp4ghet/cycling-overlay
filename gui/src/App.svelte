@@ -5,6 +5,8 @@
   import type { UnlistenFn } from "@tauri-apps/api/event";
   import PreviewPane from "./components/PreviewPane.svelte";
   import Seekbar from "./components/Seekbar.svelte";
+  import SyncStrip from "./components/SyncStrip.svelte";
+  import ClipSeekbar from "./components/ClipSeekbar.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import ExportFooter from "./components/ExportFooter.svelte";
   import StartupBanner from "./components/StartupBanner.svelte";
@@ -23,8 +25,21 @@
   import { syncLaps } from "./lib/laps";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
+  import {
+    syncMode,
+    syncClip,
+    syncActivityT,
+    syncError,
+    clipT,
+    clipDragging,
+    clipDisplayMode,
+    clipFrameImage,
+  } from "./lib/sync-stores";
+  import { loadSyncClip, renderSyncOverlay } from "./lib/sync-actions";
+  import { requestClipFrame } from "./lib/clip-frame-dispatcher";
 
   let layoutError: string | null = null;
+  // Tauri event unlisteners and store unsubscribers, all released on destroy.
   const unlistens: UnlistenFn[] = [];
 
   onMount(async () => {
@@ -64,7 +79,8 @@
         await syncLaps(s.laps ?? []);
       } catch (e) {
         restoreErrors.push(`activity ${s.input_path} (${e})`);
-        session.update((cur) => ({ ...cur, input_path: null }));
+        // The clip is meaningless without the activity it maps onto.
+        session.update((cur) => ({ ...cur, input_path: null, sync_clip_path: null }));
       }
     }
     if (s.layout_path) {
@@ -75,6 +91,20 @@
       } catch (e) {
         restoreErrors.push(`layout ${s.layout_path} (${e})`);
         session.update((cur) => ({ ...cur, layout_path: null }));
+      }
+    }
+    // The clip is re-probed rather than reused: `probe_clip` is also what
+    // grants asset-protocol scope for its path. Sync mode stays off; ticking
+    // it shows the restored clip and offset (the first still is fetched then,
+    // not here - no 4K extract on the startup path).
+    if (s.sync_clip_path && get(activityInfo)) {
+      await loadSyncClip(s.sync_clip_path, { fetchFrame: false });
+      const err = get(syncError);
+      if (err) {
+        // The persisted path is kept: a transient failure (unmounted drive,
+        // missing ffprobe) must not erase the saved sync setup - a later
+        // launch or re-pick can still recover it.
+        restoreErrors.push(`sync clip ${s.sync_clip_path} (${err})`);
       }
     }
     if (restoreErrors.length > 0) {
@@ -105,7 +135,45 @@
     const u2 = await onLayoutError((msg) => {
       layoutError = msg;
     });
-    unlistens.push(u1, u2);
+
+    // Sync mode: the overlay follows the activity time implied by
+    // (clip, clipT, offset). Out-of-range times still render (the renderer
+    // clamps; PreviewPane hides the overlay) so the frame is fresh once back
+    // in range. Downscaled while the clip seekbar is dragged.
+    const canPreview = () => get(activityInfo) !== null && get(layoutInfo) !== null;
+    const unsubSyncT = syncActivityT.subscribe(() => renderSyncOverlay());
+    // Release: re-request full-res at the final position.
+    const unsubDrag = clipDragging.subscribe((dragging) => {
+      if (!dragging) renderSyncOverlay();
+    });
+    // `derived` dedupes equal numbers, so a layout (re)load doesn't re-emit
+    // `syncActivityT`; re-render explicitly.
+    const unsubLayout = layoutInfo.subscribe(() => renderSyncOverlay());
+    // `syncActivityT` doesn't depend on `syncMode`, so toggling needs its own
+    // hook: on -> jump to the sync time; off -> back where the user was.
+    // Svelte invokes the subscriber immediately; that initial call is skipped
+    // since the restore block above already rendered the first frame.
+    let syncModeInitial = true;
+    let preSyncT = get(session).from_seconds ?? 0;
+    const unsubSyncMode = syncMode.subscribe((on) => {
+      if (syncModeInitial) {
+        syncModeInitial = false;
+        return;
+      }
+      if (on) {
+        preSyncT = get(previewT);
+        // First still is fetched lazily (restore skips it).
+        if (get(syncClip) && get(clipDisplayMode) === "stills" && get(clipFrameImage) === null) {
+          requestClipFrame(get(clipT), false);
+        }
+        renderSyncOverlay();
+      } else if (canPreview()) {
+        const t = Number.isFinite(preSyncT) ? preSyncT : (get(session).from_seconds ?? 0);
+        previewT.set(t);
+        requestPreview(t);
+      }
+    });
+    unlistens.push(u1, u2, unsubSyncT, unsubDrag, unsubLayout, unsubSyncMode);
   });
 
   onDestroy(() => {
@@ -153,7 +221,12 @@
   <div class="app">
     <main class="main">
       <PreviewPane />
-      <Seekbar />
+      {#if $syncMode}
+        <SyncStrip />
+        <ClipSeekbar />
+      {:else}
+        <Seekbar />
+      {/if}
     </main>
     <Sidebar />
     <ExportFooter />

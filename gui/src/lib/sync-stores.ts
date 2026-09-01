@@ -1,0 +1,38 @@
+import { writable, derived, type Writable, type Readable } from "svelte/store";
+import type { ClipInfo } from "./types";
+import { session, activityInfo } from "./stores";
+import { activityTimeFor } from "./sync";
+
+export const syncMode: Writable<boolean> = writable(false);
+/** Probed info for the loaded clip; null until a clip is picked successfully. */
+export const syncClip: Writable<ClipInfo | null> = writable(null);
+/**
+ * Runtime truth: the clip that probed successfully this session (nulled on
+ * probe failure). `session.sync_clip_path` is the persisted last choice.
+ */
+export const syncClipPath: Writable<string | null> = writable(null);
+/** Seconds into the clip. */
+export const clipT: Writable<number> = writable(0);
+export type ClipDisplayMode = "video" | "stills";
+export const clipDisplayMode: Writable<ClipDisplayMode> = writable("stills");
+export const clipFrameImage: Writable<string | null> = writable(null);
+export const clipFrameBusy: Writable<boolean> = writable(false);
+/** True while the clip seekbar thumb is held; overlay renders downscaled meanwhile. */
+export const clipDragging: Writable<boolean> = writable(false);
+/** True once the <video> element reported metadata for the current clip (badge toggle enabled). */
+export const videoAvailable: Writable<boolean> = writable(false);
+export const syncError: Writable<string | null> = writable(null);
+
+/** Activity-relative time implied by (clip, clipT, offset); NaN when no clip/activity. */
+export const syncActivityT: Readable<number> = derived(
+  [syncClip, clipT, session, activityInfo],
+  ([$clip, $t, $session, $act]) =>
+    $clip && $act
+      ? activityTimeFor(
+          $clip.creation_time_utc,
+          $t,
+          $session.clock_offset_seconds,
+          $act.start_time_utc,
+        )
+      : NaN,
+);

@@ -17,7 +17,7 @@ vi.mock("./stores", () => ({
 import { requestPreview, __reset } from "./preview-dispatcher";
 import { previewFrame } from "./tauri";
 
-describe("preview-dispatcher latest-wins", () => {
+describe("preview-dispatcher serial latest-wins", () => {
   beforeEach(() => {
     __reset();
     setImage.mockClear();
@@ -25,7 +25,7 @@ describe("preview-dispatcher latest-wins", () => {
     (previewFrame as any).mockReset();
   });
 
-  it("applies responses in order when they arrive in order", async () => {
+  it("applies responses in order when requests are sequential", async () => {
     (previewFrame as any).mockResolvedValueOnce("A").mockResolvedValueOnce("B");
     await requestPreview(1);
     await requestPreview(2);
@@ -33,7 +33,7 @@ describe("preview-dispatcher latest-wins", () => {
     expect(calls).toEqual(["A", "B"]);
   });
 
-  it("drops stale responses that resolve after newer ones", async () => {
+  it("coalesces requests issued while one is in flight to the newest position", async () => {
     let resolveA!: (v: string) => void;
     (previewFrame as any)
       .mockImplementationOnce(
@@ -42,20 +42,38 @@ describe("preview-dispatcher latest-wins", () => {
             resolveA = r;
           }),
       )
-      .mockResolvedValueOnce("B");
+      .mockResolvedValue("C");
     const pa = requestPreview(1);
-    const pb = requestPreview(2);
-    await pb; // B resolves first -> image = "B"
-    resolveA("A_STALE"); // A resolves after -> should be dropped
-    await pa;
-    const calls = setImage.mock.calls.map((c) => c[0]);
-    expect(calls).toEqual(["B"]); // never applied A_STALE
+    const pb = requestPreview(2); // queued
+    const pc = requestPreview(3); // replaces 2
+    expect(previewFrame).toHaveBeenCalledTimes(1);
+    resolveA("A");
+    await Promise.all([pa, pb, pc]);
+    // Position 2 never rendered; only the in-flight and the newest ran.
+    expect((previewFrame as any).mock.calls.map((c: any) => c[0])).toEqual([1, 3]);
+    expect(setImage.mock.calls.map((c) => c[0])).toEqual(["A", "C"]);
   });
 
-  it("toggles busy around every call", async () => {
+  it("holds busy across a queued request instead of flickering", async () => {
+    let resolveA!: (v: string) => void;
+    (previewFrame as any)
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveA = r;
+          }),
+      )
+      .mockResolvedValue("B");
+    const pa = requestPreview(1);
+    const pb = requestPreview(2);
+    resolveA("A");
+    await Promise.all([pa, pb]);
+    expect(setBusy.mock.calls.map((c) => c[0])).toEqual([true, false]);
+  });
+
+  it("passes the downscale width through", async () => {
     (previewFrame as any).mockResolvedValueOnce("X");
-    await requestPreview(1);
-    const calls = setBusy.mock.calls.map((c) => c[0]);
-    expect(calls).toEqual([true, false]);
+    await requestPreview(1, 800);
+    expect(previewFrame).toHaveBeenCalledWith(1, 800);
   });
 });
