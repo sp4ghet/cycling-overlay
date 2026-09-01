@@ -197,7 +197,10 @@
     <div class="row meta">activity time {fmtSigned($syncActivityT)}</div>
   {/if}
   {#if $syncError}
-    <div class="row error" role="alert">{$syncError}</div>
+    <div class="row error" role="alert">
+      <span>{$syncError}</span>
+      <button class="dismiss" on:click={() => syncError.set(null)} aria-label="Dismiss">×</button>
+    </div>
   {/if}
 </section>
 
@@ -270,5 +273,18 @@
   }
   .error {
     color: #f99;
+  }
+  .error .dismiss {
+    margin-left: auto;
+    background: transparent;
+    border: 0;
+    color: #f99;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 0.3rem;
+  }
+  .error .dismiss:hover {
+    color: #fcc;
   }
 </style>
