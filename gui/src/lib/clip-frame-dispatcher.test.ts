@@ -14,10 +14,10 @@ vi.mock("./stores", async () => {
   };
 });
 
-import { requestClipFrame } from "./clip-frame-dispatcher";
+import { requestClipFrame, invalidateClipFrames } from "./clip-frame-dispatcher";
 import { clipFrame } from "./tauri";
 import { session, layoutInfo } from "./stores";
-import { syncClipPath, clipFrameImage, clipFrameBusy, syncError } from "./sync-stores";
+import { syncClip, syncClipPath, clipFrameImage, clipFrameBusy, syncError } from "./sync-stores";
 
 const mockClipFrame = clipFrame as unknown as ReturnType<typeof vi.fn>;
 
@@ -26,6 +26,7 @@ describe("clip-frame-dispatcher", () => {
     mockClipFrame.mockReset();
     session.set({ ffmpeg_path_override: null } as any);
     layoutInfo.set(null);
+    syncClip.set(null);
     syncClipPath.set("C:/clips/a.mp4");
     clipFrameImage.set(null);
     clipFrameBusy.set(false);
@@ -78,5 +79,70 @@ describe("clip-frame-dispatcher", () => {
     await requestClipFrame(3, false);
     expect(get(syncError)).toBeNull();
     expect(get(clipFrameImage)).toBe("ok");
+  });
+
+  it("clamps a request at t == duration just inside the end of the clip", async () => {
+    mockClipFrame.mockResolvedValueOnce("url");
+    syncClip.set({ duration_seconds: 30 } as any);
+    await requestClipFrame(30, false);
+    expect(mockClipFrame.mock.calls[0][1]).toBeCloseTo(29.9, 5);
+  });
+
+  it("does not clamp below zero for a sub-epsilon clip", async () => {
+    mockClipFrame.mockResolvedValueOnce("url");
+    syncClip.set({ duration_seconds: 0.05 } as any);
+    await requestClipFrame(0.05, false);
+    expect(mockClipFrame.mock.calls[0][1]).toBe(0);
+  });
+
+  it("drops an in-flight frame's result after invalidateClipFrames (clip switch)", async () => {
+    let resolveA!: (v: string) => void;
+    mockClipFrame.mockImplementationOnce(
+      () =>
+        new Promise<string>((r) => {
+          resolveA = r;
+        }),
+    );
+    const p = requestClipFrame(5, false);
+    invalidateClipFrames();
+    clipFrameImage.set(null); // what loadSyncClip does on switch
+    resolveA("data:old-clip");
+    await p;
+    expect(get(clipFrameImage)).toBeNull();
+  });
+
+  it("suppresses an in-flight frame's error after invalidateClipFrames", async () => {
+    let rejectA!: (e: unknown) => void;
+    mockClipFrame.mockImplementationOnce(
+      () =>
+        new Promise<string>((_r, rej) => {
+          rejectA = rej;
+        }),
+    );
+    const p = requestClipFrame(5, false);
+    invalidateClipFrames();
+    rejectA(new Error("old clip unreadable"));
+    await p;
+    expect(get(syncError)).toBeNull();
+  });
+
+  it("skips a queued request that was issued before a clip switch", async () => {
+    let resolveA!: (v: string) => void;
+    mockClipFrame
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((r) => {
+            resolveA = r;
+          }),
+      )
+      .mockResolvedValue("data:should-not-run");
+    const p1 = requestClipFrame(5, false); // in flight
+    const p2 = requestClipFrame(6, false); // queued with the old epoch
+    invalidateClipFrames();
+    resolveA("data:old");
+    await Promise.all([p1, p2]);
+    // The queued old-epoch args ran their guard and fetched nothing.
+    expect(mockClipFrame).toHaveBeenCalledTimes(1);
+    expect(get(clipFrameImage)).toBeNull();
   });
 });

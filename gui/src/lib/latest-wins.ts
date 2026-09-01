@@ -1,16 +1,11 @@
 /**
- * Wrap an async fetch so only the newest request's result is applied.
- *
- * Concurrent mode (default): every call starts a fetch immediately; a slower,
- * older response is dropped when a newer one has already been applied. Same
- * idea as `preview-dispatcher.ts`, generalised.
- *
- * Serial mode (`serial: true`): at most one fetch is in flight; calls made
- * while busy are coalesced so that only the newest arguments run afterwards.
- * Use this for expensive external processes (ffmpeg) that must not fan out.
+ * Wrap an async fetch so at most one is in flight and only the newest
+ * request's result is applied: calls made while busy are coalesced so that
+ * only the newest arguments run once the current fetch settles. Use this for
+ * expensive external work (an ffmpeg extract, a full overlay render) that
+ * must not fan out into parallel processes.
  */
 export interface LatestWinsOptions {
-  serial?: boolean;
   setBusy?: (busy: boolean) => void;
   onError?: (e: unknown) => void;
 }
@@ -21,35 +16,16 @@ export function createLatestWins<A extends unknown[], R>(
   opts: LatestWinsOptions = {},
 ): (...args: A) => Promise<void> {
   const onError = opts.onError ?? ((e) => console.error("latest-wins fetch failed:", e));
-  let nextId = 0;
-  let lastApplied = -1;
 
   async function runOne(args: A): Promise<void> {
-    const id = nextId++;
     try {
-      const r = await fetch(...args);
-      if (id > lastApplied) {
-        // Concurrent-mode staleness guard; in serial mode ids are always increasing.
-        lastApplied = id;
-        apply(r);
-      }
+      apply(await fetch(...args));
     } catch (e) {
       onError(e);
     }
   }
 
-  if (!opts.serial) {
-    return async (...args: A) => {
-      opts.setBusy?.(true);
-      try {
-        await runOne(args);
-      } finally {
-        opts.setBusy?.(false);
-      }
-    };
-  }
-
-  // Serial: one in flight, newest pending args replace older pending ones.
+  // One in flight, newest pending args replace older pending ones.
   // `inFlight` is cleared inside `drain`'s own `finally` so it happens in the
   // same tick as the final `pending` check - no window where a new call sees a
   // stale `inFlight` and is silently dropped.

@@ -64,14 +64,16 @@
 
   function onVideoMeta() {
     clearTimeout(metaTimer);
-    if (videoTimedOut || !video || video.videoWidth === 0) return;
+    if (!video || video.videoWidth === 0) return;
     video.currentTime = $clipT;
     // First successful load for this clip: prefer video. A remount of the
     // same clip (Sync off/on) keeps whatever mode the user picked via the
-    // badge toggle in SyncStrip.
+    // badge toggle in SyncStrip. Metadata that arrives after the timeout
+    // still enables the badge - it just no longer auto-switches, so the
+    // user isn't yanked out of stills they've settled into.
     if (!$videoAvailable) {
       videoAvailable.set(true);
-      clipDisplayMode.set("video");
+      if (!videoTimedOut) clipDisplayMode.set("video");
     }
   }
   function onVideoError() {

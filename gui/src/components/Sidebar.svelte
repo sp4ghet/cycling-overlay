@@ -22,7 +22,8 @@
   import CodecSelect from "./CodecSelect.svelte";
   import LapsPanel from "./LapsPanel.svelte";
   import { ffmpegMissing, cliMissing, loadError } from "../lib/runtime-stores";
-  import { syncMode } from "../lib/sync-stores";
+  import { syncActivityT } from "../lib/sync-stores";
+  import { renderSyncOverlay, syncOverlayActive } from "../lib/sync-actions";
   import { parseTimeSpec, formatTimeSpec } from "../lib/time";
   import { buildCommand } from "../lib/command";
   import { syncLaps } from "../lib/laps";
@@ -101,6 +102,7 @@
     // the previous activity's frame.
     previewImage.set(null);
     try {
+      const syncTBefore = get(syncActivityT);
       const info = await loadActivity(path);
       loadError.set(null);
       activityInfo.set(info);
@@ -113,10 +115,15 @@
       // Re-resolve the session's lap specs against the new file; a
       // failure just shows in the Laps panel and keeps the specs.
       await syncLaps($session.laps);
-      // In Sync mode the `activityInfo` change already re-renders the overlay
-      // at the clip-implied time (App's renderSync); a t=0 frame here would
-      // race it and win.
-      if (!get(syncMode)) {
+      if (syncOverlayActive()) {
+        // The `activityInfo` change re-rendered the overlay at the
+        // clip-implied time via App's `syncActivityT` subscription - unless
+        // the derived value deduped (same activity re-picked): force it then,
+        // or the pane would keep the null previewImage set above.
+        if (Object.is(get(syncActivityT), syncTBefore)) renderSyncOverlay();
+      } else {
+        // Covers Sync ticked with no clip loaded too - the pane still needs
+        // a frame, and renderSyncOverlay won't produce one without a clip.
         previewT.set(0);
         try {
           const url = await previewFrame(0);
@@ -143,7 +150,10 @@
       layoutInfo.set(info);
       session.update((s) => ({ ...s, layout_path: path }));
       await watchLayout(path);
-      if ($activityInfo) {
+      // In Sync mode the `layoutInfo` change already re-rendered the overlay
+      // at the clip-implied time (App's layoutInfo subscription); a second
+      // render here would duplicate it at a stale `previewT`.
+      if ($activityInfo && !syncOverlayActive()) {
         try {
           const url = await previewFrame($previewT);
           previewImage.set(url);

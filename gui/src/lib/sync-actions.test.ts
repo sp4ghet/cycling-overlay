@@ -4,6 +4,7 @@ import { get } from "svelte/store";
 vi.mock("./tauri", () => ({
   probeClip: vi.fn(),
   clipFrame: vi.fn(),
+  previewFrame: vi.fn(),
   sessionSave: vi.fn().mockResolvedValue(undefined),
 }));
 

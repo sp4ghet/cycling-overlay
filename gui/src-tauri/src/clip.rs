@@ -53,6 +53,18 @@ pub fn fmt_utc(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// `creation_time` is RFC 3339 in MP4/MOV, but some containers surface
+/// `YYYY-MM-DD HH:MM:SS[.fff]` (e.g. Matroska `DateUTC`, passed through
+/// verbatim by ffprobe), which is implicitly UTC.
+fn parse_creation_time(ct: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    chrono::DateTime::parse_from_rfc3339(ct)
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(ct, "%Y-%m-%d %H:%M:%S%.f").map(|n| n.and_utc())
+        })
+        .map_err(|e| format!("unparseable creation_time '{}': {}", ct, e))
+}
+
 /// Parse the JSON from
 /// `ffprobe -v error -print_format json -show_entries format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic`.
 pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo, String> {
@@ -68,11 +80,7 @@ pub fn parse_ffprobe_json(json: &str) -> Result<ClipInfo, String> {
         .tags
         .creation_time
         .ok_or("clip has no creation_time tag; cannot place it on the activity timeline")?;
-    let creation_time_utc = fmt_utc(
-        chrono::DateTime::parse_from_rfc3339(&ct)
-            .map_err(|e| format!("unparseable creation_time '{}': {}", ct, e))?
-            .with_timezone(&chrono::Utc),
-    );
+    let creation_time_utc = fmt_utc(parse_creation_time(&ct)?);
     // The real video stream: `codec_type == video` that is not cover art
     // (DJI clips carry a trailing mjpeg thumbnail; other containers put it
     // first). Fall back to the first non-cover-art stream with a pix_fmt for
@@ -112,34 +120,42 @@ fn resolve_tool(base: &str, override_path: Option<&Path>) -> Result<PathBuf, Str
     })
 }
 
-/// Probe a clip with ffprobe. Also allows `path` through the asset protocol
-/// so the frontend's `<video>` can load it via `convertFileSrc`, including a
-/// clip restored from a saved session (no dialog pick involved).
+/// Probe a clip with ffprobe. On success, also allows `path` through the
+/// asset protocol so the frontend's `<video>` can load it via
+/// `convertFileSrc`, including a clip restored from a saved session (no
+/// dialog pick involved). The grant deliberately comes *after* a successful
+/// probe: only a path that actually probed as media is exposed to the
+/// webview, never an arbitrary caller-supplied file.
+///
+/// Async + `spawn_blocking` like `clip_frame`: ffprobe on cold/remote
+/// storage can take seconds and must not stall the IPC handler.
 #[tauri::command]
-pub fn probe_clip(
+pub async fn probe_clip(
     app: tauri::AppHandle,
     path: PathBuf,
     ffmpeg_path_override: Option<PathBuf>,
 ) -> Result<ClipInfo, String> {
-    app.asset_protocol_scope()
-        .allow_file(&path)
-        .map_err(|e| e.to_string())?;
     let ffprobe = resolve_tool(
         "ffprobe",
         ffprobe_override_from(ffmpeg_path_override.as_deref()).as_deref(),
     )?;
-    let out = quiet_command(&ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_entries",
-            "format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic",
-        ])
-        .arg(&path)
-        .output()
-        .map_err(|e| format!("failed to run ffprobe: {}", e))?;
+    let probe_path = path.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        quiet_command(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_entries",
+                "format=duration:format_tags=creation_time:stream=codec_name,codec_type,pix_fmt:stream_disposition=attached_pic",
+            ])
+            .arg(&probe_path)
+            .output()
+            .map_err(|e| format!("failed to run ffprobe: {}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let detail = match stderr.trim() {
@@ -148,7 +164,11 @@ pub fn probe_clip(
         };
         return Err(format!("ffprobe failed on {}: {}", path.display(), detail));
     }
-    parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))
+    let info = parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout))?;
+    app.asset_protocol_scope()
+        .allow_file(&path)
+        .map_err(|e| e.to_string())?;
+    Ok(info)
 }
 
 /// Build the ffmpeg argv that writes one JPEG frame of `clip` at `t` to
@@ -166,7 +186,9 @@ pub fn ffmpeg_frame_args(clip: &Path, t: f64, downscale_width: Option<u32>) -> V
     a.extend(["-frames:v", "1"].map(OsString::from));
     if let Some(w) = downscale_width {
         a.push("-vf".into());
-        a.push(format!("scale={}:-2", w).into());
+        // min(iw, w): downscale only - upscaling a 1080p clip to a 4K layout
+        // width would quadruple the JPEG for no extra detail.
+        a.push(format!("scale=min(iw\\,{}):-2", w).into());
     }
     a.extend(
         [
@@ -342,6 +364,23 @@ mod tests {
         assert_eq!(c.pix_fmt.as_deref(), Some("yuv420p"));
     }
 
+    /// Matroska-style `DateUTC` comes through as `YYYY-MM-DD HH:MM:SS`.
+    #[test]
+    fn space_separated_creation_time_is_parsed_as_utc() {
+        let json = r#"{"streams":[],"format":{"duration":"1","tags":{"creation_time":"2026-08-27 22:00:05"}}}"#;
+        let c = parse_ffprobe_json(json).unwrap();
+        assert_eq!(c.creation_time_utc, "2026-08-27T22:00:05.000Z");
+    }
+
+    #[test]
+    fn garbage_creation_time_is_error() {
+        let json =
+            r#"{"streams":[],"format":{"duration":"1","tags":{"creation_time":"yesterday"}}}"#;
+        assert!(parse_ffprobe_json(json)
+            .unwrap_err()
+            .contains("creation_time"));
+    }
+
     #[test]
     fn local_offset_is_normalised_to_utc() {
         let json = r#"{"streams":[],"format":{"duration":"1","tags":{"creation_time":"2026-08-30T07:00:05+09:00"}}}"#;
@@ -408,9 +447,9 @@ mod tests {
     #[test]
     fn ffmpeg_args_scale_optional() {
         let scaled = ffmpeg_frame_args(Path::new("c.mp4"), 1.0, Some(800));
-        assert!(strs(&scaled).contains(&"scale=800:-2"));
+        assert!(strs(&scaled).contains(&"scale=min(iw\\,800):-2"));
         let full = ffmpeg_frame_args(Path::new("c.mp4"), 1.0, None);
-        assert!(!strs(&full).iter().any(|x| x.starts_with("scale=")));
+        assert!(!strs(&full).iter().any(|x| x.starts_with("-vf")));
     }
 
     /// Smoke test against a real ffmpeg and a real clip; run with

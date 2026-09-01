@@ -11,7 +11,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-describe("createLatestWins (concurrent mode)", () => {
+describe("createLatestWins", () => {
   it("applies in-order results", async () => {
     const fetch = vi.fn().mockResolvedValueOnce("A").mockResolvedValueOnce("B");
     const apply = vi.fn();
@@ -21,35 +21,6 @@ describe("createLatestWins (concurrent mode)", () => {
     expect(apply.mock.calls.map((c) => c[0])).toEqual(["A", "B"]);
   });
 
-  it("drops a stale result that resolves after a newer one", async () => {
-    const a = deferred<string>();
-    const fetch = vi
-      .fn()
-      .mockImplementationOnce(() => a.promise)
-      .mockResolvedValueOnce("B");
-    const apply = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, apply);
-    const pA = req(1);
-    await req(2);
-    a.resolve("A");
-    await pA;
-    expect(apply.mock.calls.map((c) => c[0])).toEqual(["B"]);
-  });
-
-  it("reports busy around each request and routes errors to onError", async () => {
-    const fetch = vi.fn().mockRejectedValueOnce(new Error("boom"));
-    const apply = vi.fn();
-    const busy = vi.fn();
-    const onError = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, apply, { setBusy: busy, onError });
-    await req(1);
-    expect(apply).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledOnce();
-    expect(busy.mock.calls.map((c) => c[0])).toEqual([true, false]);
-  });
-});
-
-describe("createLatestWins (serial mode)", () => {
   it("runs at most one fetch at a time and coalesces to the newest pending args", async () => {
     const a = deferred<string>();
     const fetch = vi
@@ -57,7 +28,7 @@ describe("createLatestWins (serial mode)", () => {
       .mockImplementationOnce(() => a.promise)
       .mockResolvedValue("LAST");
     const apply = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, apply, { serial: true });
+    const req = createLatestWins<[number], string>(fetch, apply);
     const p1 = req(1);
     const p2 = req(2); // queued
     const p3 = req(3); // replaces 2
@@ -76,7 +47,7 @@ describe("createLatestWins (serial mode)", () => {
       .mockImplementationOnce(() => a.promise)
       .mockResolvedValue("B");
     const busy = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, vi.fn(), { serial: true, setBusy: busy });
+    const req = createLatestWins<[number], string>(fetch, vi.fn(), { setBusy: busy });
     const p1 = req(1);
     const p2 = req(2);
     a.resolve("A");
@@ -84,7 +55,7 @@ describe("createLatestWins (serial mode)", () => {
     expect(busy.mock.calls.map((c) => c[0])).toEqual([true, false]);
   });
 
-  it("serial: re-entrant call from setBusy(true) is queued, not dropped", async () => {
+  it("re-entrant call from setBusy(true) is queued, not dropped", async () => {
     // A store subscriber reacting to `busy` may issue a new request
     // synchronously. If `inFlight` isn't assigned before setBusy(true) fires,
     // that call starts a second drain and its args get lost.
@@ -97,7 +68,7 @@ describe("createLatestWins (serial mode)", () => {
         req(2);
       }
     });
-    const req = createLatestWins<[number], string>(fetch, apply, { serial: true, setBusy: busy });
+    const req = createLatestWins<[number], string>(fetch, apply, { setBusy: busy });
     await req(1);
     expect(fetch.mock.calls.map((c) => c[0])).toEqual([1, 2]);
   });
@@ -106,7 +77,7 @@ describe("createLatestWins (serial mode)", () => {
     const fetch = vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValueOnce("ok");
     const apply = vi.fn();
     const onError = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, apply, { serial: true, onError });
+    const req = createLatestWins<[number], string>(fetch, apply, { onError });
     await req(1);
     await req(2);
     expect(onError).toHaveBeenCalledOnce();
@@ -114,7 +85,7 @@ describe("createLatestWins (serial mode)", () => {
   });
 });
 
-describe("createLatestWins (serial mode, settle-gap regression)", () => {
+describe("createLatestWins (settle-gap regression)", () => {
   it("a call N microtasks after the previous fetch settles is not lost", async () => {
     for (let ticks = 0; ticks <= 6; ticks++) {
       const a = deferred<string>();
@@ -123,7 +94,7 @@ describe("createLatestWins (serial mode, settle-gap regression)", () => {
         .mockImplementationOnce(() => a.promise)
         .mockResolvedValue("B");
       const apply = vi.fn();
-      const req = createLatestWins<[number], string>(fetch, apply, { serial: true });
+      const req = createLatestWins<[number], string>(fetch, apply);
       const p1 = req(1);
       a.resolve("A");
       for (let i = 0; i < ticks; i++) await Promise.resolve();
@@ -147,7 +118,7 @@ describe("createLatestWins (serial mode, settle-gap regression)", () => {
       .mockImplementationOnce(() => a.promise)
       .mockResolvedValue("B");
     const apply = vi.fn();
-    const req = createLatestWins<[number], string>(fetch, apply, { serial: true });
+    const req = createLatestWins<[number], string>(fetch, apply);
     const p1 = req(1);
     a.resolve("A");
     await a.promise;

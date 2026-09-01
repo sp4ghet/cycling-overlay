@@ -21,7 +21,7 @@
     onLayoutReloaded,
     onLayoutError,
   } from "./lib/tauri";
-  import { requestPreview, DRAG_WIDTH } from "./lib/preview-dispatcher";
+  import { requestPreview } from "./lib/preview-dispatcher";
   import { syncLaps } from "./lib/laps";
   import { session, previewT, previewImage, activityInfo, layoutInfo } from "./lib/stores";
   import { ffmpegMissing, cliMissing, loadError } from "./lib/runtime-stores";
@@ -35,7 +35,7 @@
     clipDisplayMode,
     clipFrameImage,
   } from "./lib/sync-stores";
-  import { loadSyncClip } from "./lib/sync-actions";
+  import { loadSyncClip, renderSyncOverlay } from "./lib/sync-actions";
   import { requestClipFrame } from "./lib/clip-frame-dispatcher";
 
   let layoutError: string | null = null;
@@ -101,8 +101,10 @@
       await loadSyncClip(s.sync_clip_path, { fetchFrame: false });
       const err = get(syncError);
       if (err) {
+        // The persisted path is kept: a transient failure (unmounted drive,
+        // missing ffprobe) must not erase the saved sync setup - a later
+        // launch or re-pick can still recover it.
         restoreErrors.push(`sync clip ${s.sync_clip_path} (${err})`);
-        session.update((cur) => ({ ...cur, sync_clip_path: null }));
       }
     }
     if (restoreErrors.length > 0) {
@@ -139,21 +141,14 @@
     // clamps; PreviewPane hides the overlay) so the frame is fresh once back
     // in range. Downscaled while the clip seekbar is dragged.
     const canPreview = () => get(activityInfo) !== null && get(layoutInfo) !== null;
-    function renderSync() {
-      if (!get(syncMode) || !get(syncClip) || !canPreview()) return;
-      const t = get(syncActivityT);
-      if (!Number.isFinite(t)) return;
-      previewT.set(t);
-      requestPreview(t, get(clipDragging) ? DRAG_WIDTH : undefined);
-    }
-    const unsubSyncT = syncActivityT.subscribe(() => renderSync());
+    const unsubSyncT = syncActivityT.subscribe(() => renderSyncOverlay());
     // Release: re-request full-res at the final position.
     const unsubDrag = clipDragging.subscribe((dragging) => {
-      if (!dragging) renderSync();
+      if (!dragging) renderSyncOverlay();
     });
     // `derived` dedupes equal numbers, so a layout (re)load doesn't re-emit
     // `syncActivityT`; re-render explicitly.
-    const unsubLayout = layoutInfo.subscribe(() => renderSync());
+    const unsubLayout = layoutInfo.subscribe(() => renderSyncOverlay());
     // `syncActivityT` doesn't depend on `syncMode`, so toggling needs its own
     // hook: on -> jump to the sync time; off -> back where the user was.
     // Svelte invokes the subscriber immediately; that initial call is skipped
@@ -171,7 +166,7 @@
         if (get(syncClip) && get(clipDisplayMode) === "stills" && get(clipFrameImage) === null) {
           requestClipFrame(get(clipT), false);
         }
-        renderSync();
+        renderSyncOverlay();
       } else if (canPreview()) {
         const t = Number.isFinite(preSyncT) ? preSyncT : (get(session).from_seconds ?? 0);
         previewT.set(t);
