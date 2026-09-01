@@ -131,10 +131,20 @@
     // On the tick where `playing` flips true the canvas isn't mounted yet;
     // its `bind:this` re-runs this block, so start happens one flush later.
     player.start(video, canvasEl);
-    video.play().catch((e) => {
-      syncError.set(`playback failed: ${e}`);
-      playing.set(false);
-    });
+    video
+      .play()
+      .then(() => {
+        // A successful (re)start supersedes any stale playback error.
+        if (get(syncError)?.startsWith("playback failed")) syncError.set(null);
+      })
+      .catch((e) => {
+        // Benign play/pause race: pausing while the play() promise is still
+        // pending (e.g. during a loop-wrap seek) rejects with AbortError.
+        // That pause already set `playing` false — nothing to surface or undo.
+        if (e?.name === "AbortError") return;
+        syncError.set(`playback failed: ${e}`);
+        playing.set(false);
+      });
   } else if (!$playing) {
     video?.pause();
     player.stop();
@@ -197,6 +207,8 @@
     const a = get(loopA);
     const b = get(loopB);
     if (get(loopOn) && a != null && b != null && b > a + LOOP_MIN_GAP && video.currentTime >= b) {
+      // The wrap seek can stall ~100-300 ms on 4K HEVC while the decoder
+      // rebuffers at A; accepted for v1.
       video.currentTime = a;
       clipT.set(a);
       lastClipTPush = performance.now();
